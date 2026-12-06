@@ -1,5 +1,66 @@
 # Changelog
 
+## 0.2.10
+
+- Dependency and security updates, including `tray-icon` 0.27 (`muda` 0.22), `rusqlite` 0.43,
+  `rfd` 0.18, `cookie` 0.18.3, `uuid` 1.29.3 and Rust 1.100.
+
+## 0.2.9
+
+- Target tabs can be reordered by dragging, with animated tab movement.
+- Restored graph zone tint and grid colours.
+
+## 0.2.8
+
+- Target tabs are tinted with their status colour and follow the Dark theme's tab and dropdown
+  styling.
+- Added a desktop notifications toggle in the period bar, off by default.
+- Improved graph line and band contrast over latency zones.
+- Opening a new target keeps the entry field empty while the controller catches up.
+- On Windows, maximizing the window keeps its frame clear of the taskbar.
+
+## 0.2.7
+
+- Preserved the latency scale during total packet loss instead of collapsing it until replies
+  resume.
+- Improved PDF report table layout and pagination.
+- Reduced per-frame graph allocations and skipped redundant display updates for MCP reads.
+
+## 0.2.6
+
+- Added straight and dot graph styles alongside the stepped style.
+- Fixed copy and paste in text fields using the system clipboard.
+- Fixed update restarts closing to the tray instead of exiting to install the update.
+
+## 0.2.5
+
+- Fixed transparency on Linux so the Dark theme's panels follow the transparency slider and
+  show compositor blur behind them, matching Windows.
+
+## 0.2.4
+
+- Added a start-anyway option when launching a second instance while TracePlotter is already
+  running.
+- Made Dark the default theme and polished startup and menus.
+- Made the available-update notice more visible.
+- Kept jitter history stable as the graph scrolls across overlapping history windows.
+
+## 0.2.3
+
+- Faster startup: the window opens while settings and system fonts load in the background,
+  saved history is shown before DNS resolution finishes (visible tab first), and tray and
+  sign-in checks wait until the first frame is drawn.
+- History reads start from the end of each day file and share a bounded set of workers across
+  the interface and MCP requests.
+- Closing a tab while its history is still loading now erases its history cleanly.
+- Matched the Dark theme to MonoCode Native and removed the experimental Glass theme.
+
+## 0.2.2
+
+- Moved the available-update notice to the menu bar beside Help, with an Update now button that
+  installs the signed update and restarts on Windows (or opens the releases page elsewhere).
+- Update checks that find no newer version no longer show a status message.
+
 ## 0.2.1
 
 ### Fixes
