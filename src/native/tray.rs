@@ -87,7 +87,7 @@ pub(super) fn start(ctx: &egui::Context, visibility: app::Visibility) -> Option<
     let (show_id, exit_id) = (show_item.id().clone(), exit_item.id().clone());
     let (menu_ctx, menu_quitting) = (ctx.clone(), quitting.clone());
     let menu_visibility = visibility.clone();
-    MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
+    MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
         if event.id == show_id {
             show(&menu_ctx, &menu_visibility);
         } else if event.id == exit_id {
@@ -95,7 +95,7 @@ pub(super) fn start(ctx: &egui::Context, visibility: app::Visibility) -> Option<
             menu_ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             menu_ctx.request_repaint();
         }
-    }));
+    })));
     let click_ctx = ctx.clone();
     TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
         if matches!(
