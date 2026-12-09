@@ -52,7 +52,7 @@ miniz_oxide = { version = "0.9" }
 tray-icon = { version = "0.28", default-features = false, features = ["ksni"] }
 blaze-live = { path = "vendor/blaze-live", optional = true }
 
-egui_kittest = { version = "0.37", features = ["eframe", "wgpu"], optional = true }
+egui_kittest = { version = "0.38", features = ["eframe", "wgpu"], optional = true }
 
 [target.'cfg(not(windows))'.dependencies]
 dns-lookup = "4"
