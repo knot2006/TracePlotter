@@ -311,7 +311,7 @@ fn paint(
     let image = receive
         .recv_timeout(Duration::from_secs(1))
         .map_err(|e| format!("Cannot read rendered export: {e}"))?;
-    let bytes = image.pixels.iter().flat_map(|p| p.to_array()).collect();
+    let bytes = image.pixels().iter().flat_map(|p| p.to_array()).collect();
     image::RgbaImage::from_raw(size[0], size[1], bytes)
         .ok_or_else(|| "The renderer returned an incomplete image".into())
 }

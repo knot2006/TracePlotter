@@ -1156,12 +1156,14 @@ impl Window {
             .id_salt("table-horizontal")
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+                ui.visuals_mut().table.resize_stroke = Some(egui::Stroke::NONE);
                 let released = ui.input(|i| i.pointer.any_released());
                 let multiple = ui.input(|i| i.modifiers.ctrl || i.modifiers.command);
                 let mut table = egui_extras::TableBuilder::new(ui)
                     .id_salt(("hops", columns.join(",")))
                     .striped(false)
                     .resizable(true)
+                    .cell_margin(egui::Margin::ZERO)
                     .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
                     .sense(egui::Sense::click())
                     .max_scroll_height(height)
@@ -2130,15 +2132,15 @@ impl eframe::App for Window {
             let ctx = ui.ctx().clone();
             ui.ctx().request_screenshot(move |image| {
                 let pixels = image
-                    .pixels
+                    .pixels()
                     .iter()
                     .flat_map(|p| p.to_array())
                     .collect::<Vec<_>>();
                 if let Err(e) = image::save_buffer(
                     path,
                     &pixels,
-                    image.size[0] as u32,
-                    image.size[1] as u32,
+                    image.resolution()[0] as u32,
+                    image.resolution()[1] as u32,
                     image::ColorType::Rgba8,
                 ) {
                     eprintln!("Screenshot: {e}");
