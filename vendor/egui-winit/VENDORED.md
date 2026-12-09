@@ -1,6 +1,6 @@
 # egui-winit source
 
-Copied from the crates.io release of `egui-winit` 0.37.0 on 30 October 2026, with the licence
+Copied from the crates.io release of `egui-winit` 0.38.0 on 9 December 2026, with the licence
 files of `emilk/egui` at tag `0.37.0`. Licensed under MIT OR Apache-2.0.
 
 One change, marked `TracePlotter:` in `src/lib.rs`: on Windows the window is created with
