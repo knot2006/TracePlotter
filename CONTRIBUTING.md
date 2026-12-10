@@ -151,7 +151,7 @@ incrementally; the existing native checks must stay clean on Windows and Linux.
 
 ## Dependencies
 
-Dependabot opens weekly pull requests for Rust crates and workflow actions. `trippy-core`
+Dependabot opens monthly pull requests for Rust crates and workflow actions. `trippy-core`
 is not pinned or capped: when its API changes, fix the code rather than hold it back.
 An update of it needs a build and the live probe check before it is merged.
 

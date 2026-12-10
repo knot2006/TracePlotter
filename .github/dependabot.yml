@@ -1,4 +1,4 @@
-# Weekly dependency update pull requests.
+# Monthly dependency update pull requests.
 # Version updates wait until a release is at least three days old.
 # Security updates bypass this cooldown.
 # Minor and patch updates of one ecosystem come as a single pull request; a new major
@@ -9,7 +9,7 @@ updates:
   - package-ecosystem: github-actions
     directory: /
     schedule:
-      interval: weekly
+      interval: monthly
     cooldown:
       default-days: 3
 
@@ -18,7 +18,7 @@ updates:
   - package-ecosystem: cargo
     directory: /
     schedule:
-      interval: weekly
+      interval: monthly
     cooldown:
       default-days: 3
     groups:
