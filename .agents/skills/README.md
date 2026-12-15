@@ -2,7 +2,7 @@
 
 These project-local skills are copied from
 [BeautifulRust](https://github.com/morganlinton/BeautifulRust) at commit
-`b9718436d77ee7bcf17cdcb6aa27628feb95d97a` (retrieved 2026-11-15).
+`355776404b0a115df476401f86e3cbe2bc9cd15d` (retrieved 2026-12-15).
 
 - [rust-best-practices](rust-best-practices/SKILL.md): writing and refactoring Rust.
 - [rust-review](rust-review/SKILL.md): reviewing Rust code and diffs.
