@@ -75,6 +75,7 @@ pub(super) struct PlotView {
     pub label: String,
     pub data: GraphData,
     pub width: f64,
+    pub raw: bool,
     pub stretches: Vec<Stretch>,
 }
 #[derive(Clone, Default)]
@@ -1234,20 +1235,26 @@ impl Controller {
                                 || stretches(hop, start, end, width),
                                 |h| h.stretches.clone(),
                             );
-                        let data = if summary {
-                            logic::range_graph(&stretches, width, loss_seconds, 0, interval)
+                        let (data, raw) = if summary {
+                            (
+                                logic::range_graph(&stretches, width, loss_seconds, 0, interval),
+                                false,
+                            )
                         } else if let Some(disk) = disk {
-                            disk.hops.iter().find(|h| h.ttl == ttl).map_or_else(
-                                GraphData::default,
-                                |h| {
-                                    logic::range_graph(
-                                        &h.stretches,
-                                        width,
-                                        loss_seconds,
-                                        2,
-                                        interval,
-                                    )
-                                },
+                            (
+                                disk.hops.iter().find(|h| h.ttl == ttl).map_or_else(
+                                    GraphData::default,
+                                    |h| {
+                                        logic::range_graph(
+                                            &h.stretches,
+                                            width,
+                                            loss_seconds,
+                                            2,
+                                            interval,
+                                        )
+                                    },
+                                ),
+                                false,
                             )
                         } else {
                             graph(
@@ -1291,6 +1298,7 @@ impl Controller {
                             label,
                             data,
                             width,
+                            raw,
                             stretches,
                         });
                     }
@@ -1429,7 +1437,14 @@ pub(super) fn stretch_width(span: f64, width: usize, interval: f64) -> f64 {
         pixel.ceil().max(interval)
     }
 }
-fn graph(hop: &Hop, from: f64, to: f64, width: f64, interval: f64, pixels: usize) -> GraphData {
+fn graph(
+    hop: &Hop,
+    from: f64,
+    to: f64,
+    width: f64,
+    interval: f64,
+    pixels: usize,
+) -> (GraphData, bool) {
     let range = hop.bounds(from, to);
     let times = &hop.times[range.clone()];
     let rtts = &hop.rtts[range.clone()];
@@ -1467,8 +1482,9 @@ fn graph(hop: &Hop, from: f64, to: f64, width: f64, interval: f64, pixels: usize
         data.js.push(if gap { None } else { jitters[i] });
         data.ls.push(Some(losses[i]));
     }
-    let width = if data.xs.len() > pixels { width } else { 0.0 };
-    logic::thin(&data, &breaks, width, 2)
+    let raw = data.xs.len() <= pixels;
+    let width = if raw { 0.0 } else { width };
+    (logic::thin(&data, &breaks, width, 2), raw)
 }
 
 fn hop_spark(
@@ -1873,11 +1889,11 @@ mod tests {
             rtts: vec![Some(10.0), Some(20.0), Some(5.0), Some(15.0)],
             ..Hop::default()
         };
-        let data = graph(&hop, 3.0, 4.0, 1.0, 1.0, 100);
+        let (data, _) = graph(&hop, 3.0, 4.0, 1.0, 1.0, 100);
         assert_eq!(data.xs, vec![3.0, 4.0]);
         assert_eq!(data.ys, vec![Some(5.0), Some(15.0)]);
         assert_eq!(data.js, vec![Some(10.3125), Some(10.29296875)]);
-        let full = graph(&hop, 1.0, 4.0, 1.0, 1.0, 100);
+        let (full, _) = graph(&hop, 1.0, 4.0, 1.0, 1.0, 100);
         assert_eq!(full.js[0], None);
         assert_eq!(data.js, full.js[2..]);
     }
@@ -1893,7 +1909,7 @@ mod tests {
         };
         let full = logic::jitter(&hop.rtts);
         for start in 2400..2410 {
-            let data = graph(&hop, f64::from(start), 2600.0, 1.0, 1.0, 1000);
+            let (data, _) = graph(&hop, f64::from(start), 2600.0, 1.0, 1.0, 1000);
             for (&x, actual) in data.xs.iter().zip(&data.js) {
                 match (actual, full[x as usize]) {
                     (Some(actual), Some(expected)) => assert!((actual - expected).abs() < 1e-9),
@@ -1913,13 +1929,15 @@ mod tests {
                 .collect(),
             ..Hop::default()
         };
-        let raw = graph(&hop, 0.0, 999.0, 1.0, 1.0, 2000);
+        let (raw, is_raw) = graph(&hop, 0.0, 999.0, 1.0, 1.0, 2000);
+        assert!(is_raw);
         assert_eq!(
             raw.ys[500],
             Some(200.0),
             "A single probe's peak must not be averaged in a raw view"
         );
-        let dense = graph(&hop, 0.0, 999.0, 10.0, 1.0, 100);
+        let (dense, is_dense_raw) = graph(&hop, 0.0, 999.0, 10.0, 1.0, 100);
+        assert!(!is_dense_raw);
         assert!(dense.xs.len() <= 100);
         assert_eq!(
             dense.hi.iter().flatten().copied().reduce(f64::max),

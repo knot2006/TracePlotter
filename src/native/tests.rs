@@ -118,6 +118,7 @@ pub(super) fn fixture(active: &str) -> Snapshot {
             label: "Round trip".into(),
             data,
             width: 1.0,
+            raw: true,
             stretches: vec![],
         }],
         plot_range: [1000.0, 1600.0],
@@ -871,22 +872,23 @@ fn row_header_and_tab_context_menus_use_the_existing_actions() {
 
 #[test]
 fn graph_styles_render_distinct_paths_and_keep_loss_gaps() {
-    fn marks(shape: &egui::Shape, paths: &mut Vec<usize>, dots: &mut usize) {
+    fn marks(shape: &egui::Shape, paths: &mut Vec<usize>, segments: &mut usize, dots: &mut usize) {
         match shape {
             egui::Shape::Path(path) if path.stroke.width == 2.0 => paths.push(path.points.len()),
+            egui::Shape::LineSegment { stroke, .. } if stroke.width == 2.0 => *segments += 1,
             egui::Shape::Circle(_) => *dots += 1,
             egui::Shape::Vec(shapes) => {
                 for shape in shapes {
-                    marks(shape, paths, dots);
+                    marks(shape, paths, segments, dots);
                 }
             }
             _ => {}
         }
     }
-    for (style, expected_path, expected_dots) in [
-        (model::GraphStyle::Steps, vec![5, 5], 2),
-        (model::GraphStyle::Straight, vec![3, 3], 2),
-        (model::GraphStyle::Dots, vec![], 8),
+    for (style, expected_path, expected_segments, expected_dots) in [
+        (model::GraphStyle::Steps, vec![5], 4, 2),
+        (model::GraphStyle::Straight, vec![3], 2, 2),
+        (model::GraphStyle::Dots, vec![], 0, 8),
     ] {
         let mut snapshot = fixture("demo-one");
         snapshot.session.graph_style = style;
@@ -913,13 +915,17 @@ fn graph_styles_render_distinct_paths_and_keep_loss_gaps() {
             },
         );
         output.textures_delta.clear();
-        let (mut paths, mut dots) = (vec![], 0);
+        let (mut paths, mut segments, mut dots) = (vec![], 0, 0);
         for shape in &output.shapes {
-            marks(&shape.shape, &mut paths, &mut dots);
+            marks(&shape.shape, &mut paths, &mut segments, &mut dots);
         }
         assert_eq!(
             paths, expected_path,
             "{style:?}: preserve each reply and split at loss"
+        );
+        assert_eq!(
+            segments, expected_segments,
+            "{style:?}: preserve stepped/straight latency segments"
         );
         assert_eq!(dots, expected_dots, "{style:?}: only mark recorded replies");
     }
@@ -1489,6 +1495,83 @@ fn trace_layout_switches_and_renders_stacked_and_split_views() {
         });
     h.run();
     assert!(h.query_by_label("RT").is_some());
+}
+
+#[test]
+fn ordered_columns_places_new_spark_before_bar_and_move_skips_hidden() {
+    let session = Session {
+        column_order: vec!["ip".into(), "jitter".into(), "bar".into(), "mos".into()],
+        ..Session::default()
+    };
+    let order = super::ordered_columns(&session);
+    let spark_at = order.iter().position(|c| c == "spark").unwrap();
+    let bar_at = order.iter().position(|c| c == "bar").unwrap();
+    assert_eq!(spark_at + 1, bar_at);
+
+    let mut snapshot = fixture("demo-one");
+    snapshot.session.column_order = vec![
+        "ip".into(),
+        "jitter".into(),
+        "mos".into(),
+        "spark".into(),
+        "bar".into(),
+    ];
+    snapshot.session.hidden_columns = vec!["mos".into()];
+    let (runtime, commands) = Runtime::fixture(snapshot);
+    let mut h = Harness::builder()
+        .with_size([1440.0, 900.0])
+        .build_eframe(|cc| {
+            apply_theme(&cc.egui_ctx, Theme::Dark);
+            theme::set_transparency(&cc.egui_ctx, 0.15);
+            let mut window = Window::with_runtime(runtime);
+            window.placed = true;
+            window.window_state = None;
+            window
+        });
+    h.run();
+    secondary_click(&h, h.get_by_label("Trend (10m)").rect().center());
+    h.run();
+    h.get_by_label("Move left").click();
+    h.run();
+    assert!(commands.try_iter().any(|c| matches!(
+        c,
+        Command::Preferences(s) if s.column_order
+            .iter()
+            .position(|id| id == "spark")
+            .is_some_and(|sp| s.column_order.iter().position(|id| id == "jitter").is_some_and(|jp| sp < jp))
+    )));
+}
+
+#[test]
+fn table_columns_drag_to_reorder() {
+    let (mut h, commands) = harness("demo-one", [1440.0, 900.0]);
+    h.run();
+    let start = h.get_by_label("Trend (10m)").rect().center();
+    let end = h.get_by_label("Jitter").rect().left_center();
+    h.event(egui::Event::PointerMoved(start));
+    h.event(egui::Event::PointerButton {
+        pos: start,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run();
+    h.event(egui::Event::PointerMoved(end));
+    h.run();
+    h.event(egui::Event::PointerButton {
+        pos: end,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run();
+    assert!(commands.try_iter().any(|c| matches!(
+        c,
+        Command::Preferences(s) if s.column_order
+            .iter()
+            .position(|id| id == "spark")
+            .is_some_and(|sp| s.column_order.iter().position(|id| id == "jitter").is_some_and(|jp| sp < jp))
+    )));
 }
 
 #[test]

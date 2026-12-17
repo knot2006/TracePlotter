@@ -16,10 +16,12 @@ impl Window {
         }
         let mut order = ordered_columns(session);
         if let Some(at) = key.and_then(|key| order.iter().position(|id| id == key)) {
-            for (label, next) in [
-                ("Move left", at.checked_sub(1)),
-                ("Move right", (at + 1 < order.len()).then_some(at + 1)),
-            ] {
+            let prev_visible = (0..at)
+                .rev()
+                .find(|&i| !session.hidden_columns.contains(&order[i]));
+            let next_visible =
+                (at + 1..order.len()).find(|&i| !session.hidden_columns.contains(&order[i]));
+            for (label, next) in [("Move left", prev_visible), ("Move right", next_visible)] {
                 if ui
                     .add_enabled(next.is_some(), egui::Button::new(label))
                     .clicked()

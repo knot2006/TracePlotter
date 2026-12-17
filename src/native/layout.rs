@@ -1052,11 +1052,8 @@ impl Window {
                                         } else {
                                             format!("{v:.0} ms")
                                         };
-                                        let color = if v >= session.settings.warn_ms as f64 {
-                                            latency_color(ui.ctx(), Some(v), &session.settings)
-                                        } else {
-                                            p.text
-                                        };
+                                        let color =
+                                            latency_color(ui.ctx(), Some(v), &session.settings);
                                         Some((text, color))
                                     }
                                     Some(app::SparkPoint::Loss) => Some(("LOSS".to_owned(), p.bad)),

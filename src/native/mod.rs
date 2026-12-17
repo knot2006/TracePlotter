@@ -235,6 +235,12 @@ const COLUMNS: [(&str, &str); 17] = [
     ("spark", "Trend"),
     ("bar", "Latency bar"),
 ];
+#[derive(Clone)]
+struct DraggedColumn {
+    id: String,
+    label: String,
+    grab_offset: f32,
+}
 enum Job {
     Message(Result<Option<String>, String>),
     Imported(Result<Option<Config>, String>),
@@ -1212,6 +1218,7 @@ impl Window {
                     table.reset();
                     self.reset_columns = false;
                 }
+                let mut header_rects: Vec<(&str, egui::Rect)> = Vec::new();
                 table
                     .header(27.0, |mut row| {
                         row.col(|ui| {
@@ -1235,38 +1242,55 @@ impl Window {
                                     } else {
                                         egui::Layout::right_to_left(egui::Align::Center)
                                     };
+                                let scale = bar_max / self.bar_zoom;
+                                let label = if id == "bar" {
+                                    format!(
+                                        "Latency (0 – {scale:.digits$} ms){zoomed}",
+                                        digits = usize::from(scale < 10.0),
+                                        zoomed = if self.bar_zoom > 1.0 {
+                                            " · zoomed"
+                                        } else {
+                                            ""
+                                        }
+                                    )
+                                } else if id == "spark" {
+                                    format!("Trend ({})", spark_span_label(trace.spark_span))
+                                } else {
+                                    COLUMNS
+                                        .iter()
+                                        .find(|c| c.0 == id)
+                                        .map_or("", |c| c.1)
+                                        .into()
+                                };
                                 ui.with_layout(direction, |ui| {
                                     ui.add_space(10.0);
-                                    let scale = bar_max / self.bar_zoom;
-                                    let label = if id == "bar" {
-                                        format!(
-                                            "Latency (0 – {scale:.digits$} ms){zoomed}",
-                                            digits = usize::from(scale < 10.0),
-                                            zoomed = if self.bar_zoom > 1.0 {
-                                                " · zoomed"
-                                            } else {
-                                                ""
-                                            }
-                                        )
-                                    } else if id == "spark" {
-                                        format!("Trend ({})", spark_span_label(trace.spark_span))
-                                    } else {
-                                        COLUMNS
-                                            .iter()
-                                            .find(|c| c.0 == id)
-                                            .map_or("", |c| c.1)
-                                            .into()
-                                    };
-                                    let header = ui.label(RichText::new(label).small());
+                                    let header = ui.label(RichText::new(&label).small());
                                     if let Some(tip) = column_title(id) {
                                         header.on_hover_text(tip);
                                     }
                                 });
+                                let cell_rect = ui.max_rect();
+                                header_rects.push((id.as_str(), cell_rect));
                                 let response = ui.interact(
-                                    ui.max_rect(),
+                                    cell_rect.shrink2(egui::vec2(4.0, 0.0)),
                                     ui.scope_id().with("column-menu"),
-                                    egui::Sense::click(),
+                                    egui::Sense::click_and_drag(),
                                 );
+                                if response.drag_started()
+                                    && let Some(pointer) = ui.input(|i| i.pointer.interact_pos())
+                                {
+                                    egui::DragAndDrop::set_payload(
+                                        ui.ctx(),
+                                        DraggedColumn {
+                                            id: id.clone(),
+                                            label,
+                                            grab_offset: pointer.x - cell_rect.left(),
+                                        },
+                                    );
+                                }
+                                if response.dragged() {
+                                    ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                                }
                                 response.context_menu(|ui| {
                                     changed |= self.column_menu(ui, session, Some(id))
                                 });
@@ -1317,6 +1341,7 @@ impl Window {
                                     egui::WidgetInfo::labeled(egui::Role::Label, true, &text)
                                 });
                             });
+                            let first_row = row.index() == 0;
                             for id in &columns {
                                 row.col(|ui| {
                                     let text = cell(
@@ -1332,6 +1357,7 @@ impl Window {
                                             bar_max,
                                             &session.settings,
                                             &mut self.bar_zoom,
+                                            first_row,
                                         );
                                     } else if id == "spark" {
                                         let values = hop.map_or(&trace.spark, |h| &h.spark);
@@ -1354,14 +1380,21 @@ impl Window {
                                             None,
                                             false,
                                         );
-                                        response.on_hover_text(format!(
-                                            "Trend ({}) {lo:.1}–{hi:.1} ms · Min {}, avg {}, max {}, loss {:.1}%",
-                                            spark_span_label(trace.spark_span),
-                                            ms(stats.min),
-                                            ms(stats.avg),
-                                            ms(stats.max),
-                                            stats.loss_pct
-                                        ));
+                                        let title = format!(
+                                            "Trend ({})",
+                                            spark_span_label(trace.spark_span)
+                                        );
+                                        let range = format!("{lo:.1}–{hi:.1} ms");
+                                        response.on_hover_ui(|ui| {
+                                            stats_hover_ui(
+                                                ui,
+                                                &title,
+                                                Some(&range),
+                                                stats,
+                                                &session.settings,
+                                                None,
+                                            );
+                                        });
                                     } else if id == "ip" || id == "name" {
                                         ui.add_space(10.0);
                                         // Selectable text would take the pointer from the row,
@@ -1435,6 +1468,94 @@ impl Window {
                             }
                         });
                     });
+                if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    egui::DragAndDrop::clear_payload(ui.ctx());
+                }
+                if let Some(payload) = egui::DragAndDrop::payload::<DraggedColumn>(ui.ctx())
+                    && let Some(pointer) = ui.input(|i| i.pointer.interact_pos())
+                    && let Some(from) = header_rects.iter().position(|(id, _)| *id == payload.id)
+                {
+                    let strip = egui::Rect::from_min_max(
+                        header_rects[0].1.min,
+                        header_rects[header_rects.len() - 1].1.max,
+                    );
+                    let inside = pointer.y >= strip.top() - 24.0
+                        && pointer.y <= strip.bottom() + height + 24.0
+                        && pointer.x >= strip.left() - 24.0
+                        && pointer.x <= strip.right() + 24.0;
+                    let next = header_rects
+                        .iter()
+                        .enumerate()
+                        .find(|(i, (_, rect))| *i != from && pointer.x < rect.center().x);
+                    let before = next.map(|(_, (id, _))| (*id).to_owned());
+                    let target_idx = next.map_or(header_rects.len(), |(i, _)| i);
+                    let to = if inside {
+                        target_idx - usize::from(from < target_idx)
+                    } else {
+                        from
+                    };
+                    let source_rect = header_rects[from].1;
+                    let left = (pointer.x - payload.grab_offset).clamp(
+                        strip.left(),
+                        (strip.right() - source_rect.width()).max(strip.left()),
+                    );
+                    let lifted = egui::Rect::from_min_size(
+                        egui::pos2(left, source_rect.top()),
+                        source_rect.size(),
+                    );
+                    let p = *palette(ui.ctx());
+                    ui.painter()
+                        .rect_filled(source_rect, 2.0, p.inset.gamma_multiply(0.65));
+                    let tip_painter = ui.ctx().layer_painter(egui::LayerId::new(
+                        egui::Order::Tooltip,
+                        egui::Id::unique("dragged-table-column"),
+                    ));
+                    if inside && to != from {
+                        let drop_x = if target_idx < header_rects.len() {
+                            header_rects[target_idx].1.left()
+                        } else {
+                            strip.right()
+                        };
+                        tip_painter.vline(
+                            drop_x,
+                            strip.top()..=(strip.top() + height).max(strip.bottom()),
+                            egui::Stroke::new(2.0, p.accent),
+                        );
+                    }
+                    tip_painter.rect_filled(
+                        lifted.translate(egui::vec2(0.0, 2.0)),
+                        4.0,
+                        Color32::from_black_alpha(75),
+                    );
+                    tip_painter.rect(
+                        lifted,
+                        4.0,
+                        p.raised,
+                        egui::Stroke::new(1.0, p.edge),
+                        egui::StrokeKind::Inside,
+                    );
+                    tip_painter.text(
+                        egui::pos2(lifted.left() + 10.0, lifted.center().y),
+                        egui::Align2::LEFT_CENTER,
+                        &payload.label,
+                        egui::FontId::proportional(11.0),
+                        p.text,
+                    );
+                    if inside && to != from && ui.input(|i| i.pointer.primary_released()) {
+                        let mut order = ordered_columns(session);
+                        order.retain(|id| id != &payload.id);
+                        if let Some(before_id) = before
+                            && let Some(pos) = order.iter().position(|id| id == &before_id)
+                        {
+                            order.insert(pos, payload.id.clone());
+                        } else {
+                            order.push(payload.id.clone());
+                        }
+                        session.column_order = order;
+                        changed = true;
+                        egui::DragAndDrop::clear_payload(ui.ctx());
+                    }
+                }
             });
         ui.painter().set(
             surface,
@@ -2481,14 +2602,20 @@ fn protocol_label(p: &str) -> &str {
 }
 fn ordered_columns(session: &Session) -> Vec<String> {
     let mut columns = vec![];
-    for id in session
-        .column_order
-        .iter()
-        .map(String::as_str)
-        .chain(COLUMNS.iter().map(|c| c.0))
-    {
+    for id in &session.column_order {
         if COLUMNS.iter().any(|c| c.0 == id) && !columns.iter().any(|c| c == id) {
-            columns.push(id.into());
+            columns.push(id.clone());
+        }
+    }
+    for &(id, _) in &COLUMNS {
+        if !columns.iter().any(|c| c == id) {
+            if id != "bar"
+                && let Some(bar) = columns.iter().position(|c| c == "bar")
+            {
+                columns.insert(bar, id.into());
+            } else {
+                columns.push(id.into());
+            }
         }
     }
     columns
@@ -2755,6 +2882,36 @@ fn draw_hop_spark(
             );
         }
     } else {
+        if show_y_max {
+            let alpha =
+                |y: f32| ((rect.bottom() - y) / rect.height().max(1.0)).clamp(0.0, 1.0) * 0.42;
+            let mut mesh = egui::Mesh::default();
+            for i in 1..n {
+                if let (Some(v0), Some(v1)) = (values[i - 1].rtt(), values[i].rtt()) {
+                    let p0 = egui::pos2(x_at(i - 1), y_at(v0));
+                    let p1 = egui::pos2(x_at(i), y_at(v1));
+                    let c0 = latency_color(ctx, Some(v0), settings).gamma_multiply(alpha(p0.y));
+                    let (top_right_y, c1) = if style == model::GraphStyle::Steps {
+                        (p0.y, c0)
+                    } else {
+                        (
+                            p1.y,
+                            latency_color(ctx, Some(v1), settings).gamma_multiply(alpha(p1.y)),
+                        )
+                    };
+                    let idx = mesh.vertices.len() as u32;
+                    mesh.colored_vertex(p0, c0);
+                    mesh.colored_vertex(egui::pos2(p1.x, top_right_y), c1);
+                    mesh.colored_vertex(egui::pos2(p1.x, rect.bottom()), Color32::TRANSPARENT);
+                    mesh.colored_vertex(egui::pos2(p0.x, rect.bottom()), Color32::TRANSPARENT);
+                    mesh.add_triangle(idx, idx + 1, idx + 2);
+                    mesh.add_triangle(idx, idx + 2, idx + 3);
+                }
+            }
+            if !mesh.is_empty() {
+                painter.add(egui::Shape::mesh(mesh));
+            }
+        }
         let mut run_points: Vec<egui::Pos2> = Vec::new();
         let mut run_color: Option<Color32> = None;
         let flush_run = |points: &mut Vec<egui::Pos2>, color: &mut Option<Color32>| {
@@ -2845,18 +3002,76 @@ fn spark(ui: &mut egui::Ui, values: &[app::SparkPoint]) {
 /// table's latency bars and their legend alike.
 const ZONE_TINTS: [f32; 3] = [0.24, 0.24, 0.26];
 
+fn stats_hover_ui(
+    ui: &mut egui::Ui,
+    title: &str,
+    subtitle: Option<&str>,
+    stats: logic::Stats,
+    settings: &logic::Settings,
+    footer: Option<&str>,
+) {
+    let p = palette(ui.ctx());
+    let avg_color = latency_color(ui.ctx(), stats.avg, settings);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        ui.label(egui::RichText::new(title).strong());
+        if let Some(sub) = subtitle {
+            ui.label(egui::RichText::new(format!(" · {sub}")).color(p.muted));
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        ui.label(egui::RichText::new(format!("min {}", ms(stats.min))).color(p.text));
+        ui.label(egui::RichText::new(" · ").color(p.muted));
+        ui.label(
+            egui::RichText::new(format!("avg {}", ms(stats.avg)))
+                .color(avg_color)
+                .strong(),
+        );
+        ui.label(egui::RichText::new(" · ").color(p.muted));
+        ui.label(egui::RichText::new(format!("last {}", ms(stats.last))).color(p.accent));
+        ui.label(egui::RichText::new(" · ").color(p.muted));
+        ui.label(egui::RichText::new(format!("max {}", ms(stats.max))).color(p.text));
+        if stats.loss_pct > 0.0 {
+            ui.label(egui::RichText::new(" · ").color(p.muted));
+            ui.label(egui::RichText::new(format!("{:.1}% loss", stats.loss_pct)).color(p.bad));
+        }
+    });
+    if let Some(footer) = footer {
+        ui.small(egui::RichText::new(footer).color(p.muted));
+    }
+}
+
 fn latency_bar(
     ui: &mut egui::Ui,
     stats: logic::Stats,
     max: f64,
     settings: &logic::Settings,
     zoom: &mut f64,
+    first_row: bool,
 ) {
     let (rect, response) = ui.allocate_exact_size(
         egui::vec2(ui.available_width(), ui.available_height()),
         egui::Sense::click(),
     );
-    response.clone().on_hover_text(format!("Latency 0–{:.1} ms. Min {}, average {}, max {}. Wheel or + and - zoom; double-click or 0 fits all values.",max / *zoom,ms(stats.min),ms(stats.avg),ms(stats.max)));
+    let scale = max / *zoom;
+    let p = palette(ui.ctx());
+    let hover_x = response.hover_pos().map(|pos| pos.x);
+    let title = format!("Latency 0–{scale:.1} ms");
+    let cursor = hover_x.map(|hx| {
+        let frac = ((hx - rect.left()) / rect.width().max(1.0)).clamp(0.0, 1.0);
+        format!("cursor {:.1} ms", f64::from(frac) * scale)
+    });
+    response.clone().on_hover_ui(|ui| {
+        stats_hover_ui(
+            ui,
+            &title,
+            cursor.as_deref(),
+            stats,
+            settings,
+            Some("Wheel or +/- zoom · double-click or 0 fits all"),
+        );
+    });
     if response.clicked() {
         response.request_focus();
     }
@@ -2890,70 +3105,116 @@ fn latency_bar(
             *zoom = (*zoom * 0.8).max(1.0);
         }
     }
-    let scale = max / *zoom;
-    let x = |v: f64| rect.left() + (v / scale).clamp(0.0, 1.0) as f32 * rect.width();
+    let x_edge = |v: f64| rect.left() + (v / scale).clamp(0.0, 1.0) as f32 * rect.width();
+    let x_mark = |v: f64| {
+        x_edge(v).clamp(
+            rect.left() + 5.0,
+            (rect.right() - 5.0).max(rect.left() + 5.0),
+        )
+    };
     let painter = ui.painter_at(rect);
-    // Good, slow and bad latency zones behind the marks, on the same scale as the marks.
-    let edges = [
-        0.0,
-        settings.warn_ms as f64,
-        settings.bad_ms as f64,
-        f64::INFINITY,
-    ];
-    for (band, color) in [
-        palette(ui.ctx()).good,
-        palette(ui.ctx()).warn,
-        palette(ui.ctx()).bad,
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let zone = egui::Rect::from_x_y_ranges(x(edges[band])..=x(edges[band + 1]), rect.y_range());
-        painter.rect_filled(zone, 0.0, color.gamma_multiply(ZONE_TINTS[band]));
+    painter.rect_filled(rect, 0.0, p.inset);
+    // Faint quarter ticks and dashed threshold lines align the table bar with the main graph.
+    for frac in [0.25_f32, 0.5, 0.75] {
+        let gx = rect.left() + frac * rect.width();
+        painter.line_segment(
+            [egui::pos2(gx, rect.top()), egui::pos2(gx, rect.bottom())],
+            egui::Stroke::new(1.0, p.edge.gamma_multiply(0.45)),
+        );
     }
-    // Packet loss is a bar from the left, where the full width is 100 %.
+    for (threshold, color) in [
+        (settings.warn_ms as f64, p.warn),
+        (settings.bad_ms as f64, p.bad),
+    ] {
+        if threshold < scale {
+            let tx = x_edge(threshold);
+            painter.line_segment(
+                [egui::pos2(tx, rect.top()), egui::pos2(tx, rect.bottom())],
+                egui::Stroke::new(1.0, color.gamma_multiply(0.4)),
+            );
+        }
+    }
+    if first_row {
+        let edges = [
+            0.0,
+            settings.warn_ms as f64,
+            settings.bad_ms as f64,
+            f64::INFINITY,
+        ];
+        for (band, color) in [p.good, p.warn, p.bad].into_iter().enumerate() {
+            let left = x_edge(edges[band]);
+            let right = x_edge(edges[band + 1]);
+            if right > left {
+                let strip =
+                    egui::Rect::from_x_y_ranges(left..=right, rect.top()..=(rect.top() + 3.0));
+                painter.rect_filled(strip, 0.0, color.gamma_multiply(0.85));
+            }
+        }
+    }
+    // Packet loss is a soft wash with a crisp bottom bar so the jitter band stays readable.
     if stats.loss_pct > 0.0 {
-        let width = (stats.loss_pct / 100.0) as f32 * rect.width();
+        let width = ((stats.loss_pct / 100.0) as f32 * rect.width()).max(2.0);
         painter.rect_filled(
             egui::Rect::from_min_size(
-                rect.left_top() + egui::vec2(0.0, 6.0),
-                egui::vec2(width.max(2.0), rect.height() - 12.0),
+                rect.left_top() + egui::vec2(0.0, 1.0),
+                egui::vec2(width, (rect.height() - 2.0).max(1.0)),
             ),
             0.0,
-            palette(ui.ctx()).bad.gamma_multiply(0.75),
+            p.bad.gamma_multiply(0.12),
+        );
+        painter.rect_filled(
+            egui::Rect::from_min_size(
+                egui::pos2(rect.left(), rect.bottom() - 2.0),
+                egui::vec2(width, 2.0),
+            ),
+            0.0,
+            p.bad,
         );
     }
     if let (Some(min), Some(maximum), Some(avg)) = (stats.min, stats.max, stats.avg) {
         let y = rect.center().y;
+        let avg_color = latency_color(ui.ctx(), Some(avg), settings);
         painter.line_segment(
-            [egui::pos2(x(min), y), egui::pos2(x(maximum), y)],
-            egui::Stroke::new(2.0, palette(ui.ctx()).soft),
+            [egui::pos2(x_mark(min), y), egui::pos2(x_mark(maximum), y)],
+            egui::Stroke::new(1.5, p.soft.gamma_multiply(0.65)),
         );
-        let center = egui::pos2(x(avg), y);
-        painter.circle(
-            center,
-            3.5,
-            palette(ui.ctx()).inset,
-            egui::Stroke::new(2.0, latency_color(ui.ctx(), Some(avg), settings)),
-        );
+        if let Some(jitter) = stats.jitter.filter(|j| *j > 0.0) {
+            let lo = x_mark((avg - jitter).max(min));
+            let hi = x_mark((avg + jitter).min(maximum));
+            let pill = egui::Rect::from_min_max(
+                egui::pos2(lo.min(hi), y - 4.5),
+                egui::pos2(lo.max(hi).max(lo.min(hi) + 4.0), y + 4.5),
+            );
+            painter.rect_filled(pill, 4.5, avg_color.gamma_multiply(0.38));
+        }
         if let Some(last) = stats.last {
-            painter.text(
-                egui::pos2(x(last), y),
-                egui::Align2::CENTER_CENTER,
-                "×",
-                egui::FontId::proportional(13.0),
-                palette(ui.ctx()).accent,
+            let lx = x_mark(last);
+            painter.line_segment(
+                [egui::pos2(lx, y - 5.0), egui::pos2(lx, y + 5.0)],
+                egui::Stroke::new(2.0, p.accent),
             );
         }
+        painter.circle(
+            egui::pos2(x_mark(avg), y),
+            4.0,
+            p.inset,
+            egui::Stroke::new(2.0, avg_color),
+        );
         if maximum > scale {
             painter.text(
                 rect.right_center(),
                 egui::Align2::RIGHT_CENTER,
                 "›",
                 egui::FontId::proportional(14.0),
-                palette(ui.ctx()).text,
+                p.text,
             );
         }
+    }
+    if let Some(hx) = hover_x {
+        painter.line_segment(
+            [egui::pos2(hx, rect.top()), egui::pos2(hx, rect.bottom())],
+            egui::Stroke::new(1.0, p.text.gamma_multiply(0.35)),
+        );
     }
 }
 

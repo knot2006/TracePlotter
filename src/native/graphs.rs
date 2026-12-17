@@ -149,6 +149,7 @@ fn points(
     color: Color32,
     style: egui_plot::LineStyle,
     graph_style: GraphStyle,
+    draw_line: bool,
 ) {
     let mut band = vec![];
     let flush = |plot: &mut egui_plot::PlotUi<'_>, band: &mut Vec<usize>| {
@@ -184,6 +185,9 @@ fn points(
         }
     }
     flush(plot, &mut band);
+    if !draw_line {
+        return;
+    }
     for run in runs(&data.xs, &data.ys) {
         if graph_style == GraphStyle::Dots || run.len() == 1 {
             plot.points(
@@ -297,12 +301,20 @@ fn axis_titles(ui: &egui::Ui, rect: egui::Rect, loss: bool) {
         );
     }
 }
-fn readout(ui: &mut egui::Ui, data: &GraphData, time: f64, width: f64, span: f64) {
+fn readout(
+    ui: &mut egui::Ui,
+    data: &GraphData,
+    time: f64,
+    width: f64,
+    span: f64,
+    settings: &logic::Settings,
+) {
     let i = data.xs.partition_point(|x| *x <= time).saturating_sub(1);
     if data.xs.is_empty() || time < data.xs[0] || time > *data.xs.last().unwrap_or(&time) + width {
         ui.small("No probes in this period");
         return;
     }
+    let p = palette(ui.ctx());
     ui.label(
         RichText::new(if span > 86400.0 {
             time::date_time(data.xs[i])
@@ -310,7 +322,7 @@ fn readout(ui: &mut egui::Ui, data: &GraphData, time: f64, width: f64, span: f64
             time::time_of_day(data.xs[i])
         })
         .small()
-        .color(palette(ui.ctx()).muted),
+        .color(p.muted),
     );
     if data.ls[i].is_none() {
         ui.small("not probing");
@@ -326,16 +338,26 @@ fn readout(ui: &mut egui::Ui, data: &GraphData, time: f64, width: f64, span: f64
             _ => ms(Some(rtt)),
         },
     };
-    ui.label(RichText::new(latency).small().strong());
+    let latency_col = if data.ys[i].is_none() {
+        p.bad
+    } else {
+        latency_color(ui.ctx(), data.ys[i], settings)
+    };
+    ui.label(RichText::new(latency).small().strong().color(latency_col));
     if let Some(jitter) = data.js[i] {
         ui.label(
             RichText::new(format!("jitter {jitter:.1} ms"))
                 .small()
-                .strong(),
+                .strong()
+                .color(p.accent),
         );
     }
     if let Some(loss) = data.ls[i].filter(|loss| *loss > 0.0) {
-        ui.small(format!("loss {loss:.0}%"));
+        ui.label(
+            RichText::new(format!("loss {loss:.0}%"))
+                .small()
+                .color(p.bad),
+        );
     }
 }
 pub(super) fn navigation(snapshot: &Snapshot) -> (f64, f64) {
@@ -560,26 +582,28 @@ pub(super) fn show(
             .show(ui, |p| {
                 p.set_plot_bounds_x(from..=to.max(from + 1.0));
                 p.set_plot_bounds_y(ymin..=ymax);
-                let edges = [
-                    ymin,
-                    (snapshot.session.settings.warn_ms as f64).clamp(ymin, ymax),
-                    (snapshot.session.settings.bad_ms as f64).clamp(ymin, ymax),
-                    ymax,
-                ];
-                let colors = [theme_colors.good, theme_colors.warn, theme_colors.bad];
-                for (from, to) in coverage(&series) {
-                    for band in 0..3 {
-                        if edges[band + 1] > edges[band] {
-                            p.add(
-                                egui_plot::FilledArea::new(
-                                    "Latency band",
-                                    &[from, to],
-                                    &[edges[band]; 2],
-                                    &[edges[band + 1]; 2],
-                                )
-                                .fill_color(colors[band].gamma_multiply(ZONE_TINTS[band]))
-                                .allow_hover(false),
-                            );
+                if compare {
+                    let edges = [
+                        ymin,
+                        (snapshot.session.settings.warn_ms as f64).clamp(ymin, ymax),
+                        (snapshot.session.settings.bad_ms as f64).clamp(ymin, ymax),
+                        ymax,
+                    ];
+                    let colors = [theme_colors.good, theme_colors.warn, theme_colors.bad];
+                    for (from, to) in coverage(&series) {
+                        for band in 0..3 {
+                            if edges[band + 1] > edges[band] {
+                                p.add(
+                                    egui_plot::FilledArea::new(
+                                        "Latency band",
+                                        &[from, to],
+                                        &[edges[band]; 2],
+                                        &[edges[band + 1]; 2],
+                                    )
+                                    .fill_color(colors[band].gamma_multiply(ZONE_TINTS[band]))
+                                    .allow_hover(false),
+                                );
+                            }
                         }
                     }
                 }
@@ -612,43 +636,17 @@ pub(super) fn show(
                     } else {
                         theme_colors.bad
                     };
-                    if !compare && series.width == 0.0 {
-                        let step = if d.xs.len() > 1 {
-                            ((d.xs.last().unwrap() - d.xs[0]) / d.xs.len() as f64).max(0.1)
-                        } else {
-                            1.0
-                        };
-                        let mut bars = Vec::new();
-                        let mut i = 0;
-                        while i < d.xs.len() {
-                            if d.ys[i].is_none() && d.ls[i].is_some() {
-                                let start = i;
-                                while i + 1 < d.xs.len()
-                                    && d.ys[i + 1].is_none()
-                                    && d.ls[i + 1].is_some()
-                                {
-                                    i += 1;
-                                }
-                                let left = if start > 0 && d.ls[start - 1].is_some() {
-                                    d.xs[start - 1]
-                                } else {
-                                    d.xs[start] - step * 0.5
-                                };
-                                let right = if i + 1 < d.xs.len() && d.ls[i + 1].is_some() {
-                                    d.xs[i + 1]
-                                } else {
-                                    d.xs[i] + step * 0.5
-                                };
-                                bars.push(
-                                    Bar::new((left + right) * 0.5, ymax - ymin)
-                                        .base_offset(ymin)
-                                        .width((right - left).max(step * 0.1))
-                                        .fill(loss_color.gamma_multiply(0.7))
-                                        .stroke(egui::Stroke::NONE),
-                                );
-                            }
-                            i += 1;
-                        }
+                    if !compare && series.raw {
+                        let bars = raw_loss_spans(&d.xs, &d.ys, &d.ls)
+                            .into_iter()
+                            .map(|(center, width)| {
+                                Bar::new(center, ymax - ymin)
+                                    .base_offset(ymin)
+                                    .width(width)
+                                    .fill(loss_color.gamma_multiply(0.7))
+                                    .stroke(egui::Stroke::NONE)
+                            })
+                            .collect::<Vec<_>>();
                         p.bar_chart(
                             BarChart::new("Loss", bars)
                                 .color(loss_color)
@@ -680,13 +678,14 @@ pub(super) fn show(
                     points(
                         p,
                         d,
-                        color,
+                        if compare { color } else { theme_colors.good },
                         if index >= SERIES {
                             egui_plot::LineStyle::dashed_dense()
                         } else {
                             egui_plot::LineStyle::Solid
                         },
                         snapshot.session.graph_style,
+                        compare,
                     );
                 }
                 if let Some(x) = *pinned {
@@ -695,6 +694,19 @@ pub(super) fn show(
                 p.pointer_coordinate()
             });
         axis_titles(ui, response.response.rect, true);
+        if !compare && let Some(first_series) = series.first() {
+            paint_latency_c1c(
+                ui,
+                &response.transform,
+                &first_series.data,
+                ymin,
+                ymax,
+                snapshot.session.settings.warn_ms as f64,
+                snapshot.session.settings.bad_ms as f64,
+                snapshot.session.graph_style,
+                theme_colors,
+            );
+        }
         event_marks(ui, &response.transform, &events, selected);
         // The thresholds are named where they meet the plot's right edge, so the zones do
         // not rest on colour alone.
@@ -858,7 +870,14 @@ pub(super) fn show(
                     if compare {
                         ui.label(RichText::new(&series.label).small().strong());
                     }
-                    readout(ui, &series.data, read_time, series.width, span_seconds);
+                    readout(
+                        ui,
+                        &series.data,
+                        read_time,
+                        series.width,
+                        span_seconds,
+                        &snapshot.session.settings,
+                    );
                 }
                 let x = response.transform.position_from_point_x(read_time);
                 for event in events.iter().filter(|e| {
@@ -877,6 +896,158 @@ pub(super) fn show(
         width: actual_width,
         action,
     }
+}
+fn zone_color(value: f64, warn_ms: f64, bad_ms: f64, colors: &theme::Palette) -> Color32 {
+    if value >= bad_ms {
+        colors.bad
+    } else if value >= warn_ms {
+        colors.warn
+    } else {
+        colors.good
+    }
+}
+
+fn fade_alpha(y: f32, top_peak_y: f32, base_y: f32) -> f32 {
+    ((base_y - y) / (base_y - top_peak_y).max(1.0)).clamp(0.0, 1.0) * 0.56
+}
+
+/// Paints the left threshold bar, unified vertical-fade shadow mesh, and cohesive peak-colored line.
+#[allow(clippy::too_many_arguments)]
+fn paint_latency_c1c(
+    ui: &egui::Ui,
+    transform: &egui_plot::PlotTransform,
+    data: &GraphData,
+    ymin: f64,
+    ymax: f64,
+    warn_ms: f64,
+    bad_ms: f64,
+    graph_style: GraphStyle,
+    colors: &theme::Palette,
+) {
+    let frame = *transform.frame();
+    let painter = ui.painter_at(frame);
+    let edges = [
+        ymin,
+        warn_ms.clamp(ymin, ymax),
+        bad_ms.clamp(ymin, ymax),
+        ymax,
+    ];
+    let zone_colors = [colors.good, colors.warn, colors.bad];
+    for band in 0..3 {
+        if edges[band + 1] > edges[band] {
+            let y_top = transform
+                .position_from_point(&PlotPoint::new(0.0, edges[band + 1]))
+                .y;
+            let y_bot = transform
+                .position_from_point(&PlotPoint::new(0.0, edges[band]))
+                .y;
+            let rect = egui::Rect::from_min_max(
+                egui::pos2(frame.left(), y_top.min(y_bot)),
+                egui::pos2(frame.left() + 4.0, y_top.max(y_bot)),
+            );
+            painter.rect_filled(rect, 0.0, zone_colors[band].gamma_multiply(0.85));
+        }
+    }
+
+    let base_y = frame.bottom();
+    for run in runs(&data.xs, &data.ys) {
+        if graph_style == GraphStyle::Dots || run.len() == 1 {
+            for point in run {
+                let pos = transform.position_from_point(&PlotPoint::new(point[0], point[1]));
+                painter.circle_filled(pos, 3.0, zone_color(point[1], warn_ms, bad_ms, colors));
+            }
+            continue;
+        }
+        let screen: Vec<(egui::Pos2, f64)> = run
+            .iter()
+            .map(|p| {
+                (
+                    transform.position_from_point(&PlotPoint::new(p[0], p[1])),
+                    p[1],
+                )
+            })
+            .collect();
+        let top_peak_y = screen
+            .iter()
+            .map(|(pos, _)| pos.y)
+            .fold(f32::INFINITY, f32::min);
+        let mut mesh = egui::Mesh::default();
+        for pair in screen.windows(2) {
+            let (s0, v0) = pair[0];
+            let (s1, v1) = pair[1];
+            let c0 = zone_color(v0, warn_ms, bad_ms, colors)
+                .gamma_multiply(fade_alpha(s0.y, top_peak_y, base_y));
+            let (top_right_y, c1) = if graph_style == GraphStyle::Steps {
+                (s0.y, c0)
+            } else {
+                (
+                    s1.y,
+                    zone_color(v1, warn_ms, bad_ms, colors)
+                        .gamma_multiply(fade_alpha(s1.y, top_peak_y, base_y)),
+                )
+            };
+            let idx = mesh.vertices.len() as u32;
+            mesh.colored_vertex(egui::pos2(s0.x, s0.y), c0);
+            mesh.colored_vertex(egui::pos2(s1.x, top_right_y), c1);
+            mesh.colored_vertex(egui::pos2(s1.x, base_y), Color32::TRANSPARENT);
+            mesh.colored_vertex(egui::pos2(s0.x, base_y), Color32::TRANSPARENT);
+            mesh.add_triangle(idx, idx + 1, idx + 2);
+            mesh.add_triangle(idx, idx + 2, idx + 3);
+        }
+        painter.add(egui::Shape::mesh(mesh));
+
+        for pair in screen.windows(2) {
+            let (s0, v0) = pair[0];
+            let (s1, v1) = pair[1];
+            if graph_style == GraphStyle::Steps {
+                painter.line_segment(
+                    [s0, egui::pos2(s1.x, s0.y)],
+                    egui::Stroke::new(2.0, zone_color(v0, warn_ms, bad_ms, colors)),
+                );
+                painter.line_segment(
+                    [egui::pos2(s1.x, s0.y), s1],
+                    egui::Stroke::new(2.0, zone_color(v0.max(v1), warn_ms, bad_ms, colors)),
+                );
+            } else {
+                painter.line_segment(
+                    [s0, s1],
+                    egui::Stroke::new(2.0, zone_color(v0.max(v1), warn_ms, bad_ms, colors)),
+                );
+            }
+        }
+    }
+}
+
+/// Raw lost-probe spans as (centre, width), merging consecutive losses to touch adjacent replies.
+fn raw_loss_spans(xs: &[f64], ys: &[Option<f64>], ls: &[Option<f64>]) -> Vec<(f64, f64)> {
+    let step = if xs.len() > 1 {
+        ((xs.last().unwrap() - xs[0]) / xs.len() as f64).max(0.1)
+    } else {
+        1.0
+    };
+    let mut spans = Vec::new();
+    let mut i = 0;
+    while i < xs.len() {
+        if ys[i].is_none() && ls[i].is_some() {
+            let start = i;
+            while i + 1 < xs.len() && ys[i + 1].is_none() && ls[i + 1].is_some() {
+                i += 1;
+            }
+            let left = if start > 0 && ls[start - 1].is_some() {
+                xs[start - 1]
+            } else {
+                xs[start] - step * 0.5
+            };
+            let right = if i + 1 < xs.len() && ls[i + 1].is_some() {
+                xs[i + 1]
+            } else {
+                xs[i] + step * 0.5
+            };
+            spans.push(((left + right) * 0.5, (right - left).max(step * 0.1)));
+        }
+        i += 1;
+    }
+    spans
 }
 /// Loss as (centre, width, percent) bars, neighbouring samples with the same loss joined
 /// into one: adjacent translucent bars leave thin seams where their edges blend.
@@ -1042,6 +1213,30 @@ mod tests {
         );
     }
     #[test]
+    fn raw_loss_spans_merge_consecutive_losses_and_skip_pauses() {
+        let xs = [0.0, 1.0, 2.0, 3.0, 4.0, 6.0];
+        let ys = [Some(5.0), None, None, Some(6.0), None, None];
+        let ls = [
+            Some(0.0),
+            Some(50.0),
+            Some(50.0),
+            Some(0.0),
+            None,
+            Some(100.0),
+        ];
+        // Consecutive losses at 1..=2 span [0.0, 3.0]; pause at 4 is skipped and 6 does not touch it.
+        assert_eq!(raw_loss_spans(&xs, &ys, &ls), vec![(1.5, 3.0), (6.0, 1.0)]);
+    }
+    #[test]
+    fn zone_color_and_fade_alpha_follow_thresholds() {
+        let p = theme::palette(&egui::Context::default());
+        assert_eq!(zone_color(20.0, 100.0, 200.0, p), p.good);
+        assert_eq!(zone_color(100.0, 100.0, 200.0, p), p.warn);
+        assert_eq!(zone_color(200.0, 100.0, 200.0, p), p.bad);
+        assert!((fade_alpha(10.0, 10.0, 110.0) - 0.56).abs() < 1e-6);
+        assert!((fade_alpha(110.0, 10.0, 110.0)).abs() < 1e-6);
+    }
+    #[test]
     fn gaps_are_separate_paths() {
         assert_eq!(
             runs(
@@ -1077,6 +1272,7 @@ mod tests {
                 ..GraphData::default()
             },
             width: 1.0,
+            raw: false,
             stretches: vec![],
         };
         let b = app::PlotView {
