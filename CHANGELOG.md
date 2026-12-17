@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.2.12
+
+- Hop table column headers can now be reordered by dragging, new columns like Trend are placed
+  before Latency on existing installs, and Move left/Move right skip hidden columns.
+- Redesigned single-target latency graphs with a left 4 px threshold bar, a vertical-fade shadow
+  under the curve, cohesive threshold-colored strokes, and fixed raw packet-loss detection so
+  full-height red loss blocks render reliably in live views.
+- Redesigned the hop table Latency column with a dark inset surface, quarter grid ticks, a top
+  3 px threshold bar, an `avg ± jitter` band over the `min–max` track, a crisp `last` tick, and a
+  softer red loss wash with a 2 px bottom bar.
+- Added vertical-fade shadows to Stacked all hops rows, colored healthy stacked-hop hover pills,
+  unified colored Latency and Trend hover tooltips (with a cursor hairline on Latency), and
+  colored the main graph hover readout.
+
 ## 0.2.11
 
 - Added a Trend sparkline column to the hop table with centered per-hop latency scaling, full-height
