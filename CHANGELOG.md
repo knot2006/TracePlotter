@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.2.11
+
+- Added a Trend sparkline column to the hop table with centered per-hop latency scaling, full-height
+  packet loss blocks, and a Trend scale menu (Default space-aware scale, Follow period, or fixed
+  windows from 30 seconds to 1 hour).
+- Added Stacked all hops and Split layouts under View > Layout and the period bar, with a
+  synchronized hover crosshair, floating latency readouts, and a resizable hop column.
+- Hid the duplicate Round trip (RT) row by default across layouts, with a Show Round trip row
+  switch under Settings > Display.
+- Filled un-aggregated packet loss breaks in the main latency graph with full-height red blocks
+  and widened loss-bar merging to avoid thin seams from probe timing jitter.
+- Buffered bulk history writes with `BufWriter`, and updated dependencies including `egui` 0.38,
+  `egui_plot` 0.39, `tray-icon` 0.28, `auto-launch` 0.6.1 and `windows-sys` 0.101.
+
 ## 0.2.10
 
 - Dependency and security updates, including `tray-icon` 0.27 (`muda` 0.22), `rusqlite` 0.43,
