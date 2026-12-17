@@ -117,6 +117,26 @@ impl GraphStyle {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) enum TraceLayout {
+    Stacked,
+    Split,
+    #[default]
+    #[serde(other)]
+    Table,
+}
+
+impl TraceLayout {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Table => "Table",
+            Self::Stacked => "Stacked all hops",
+            Self::Split => "Split",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub(super) struct Session {
@@ -143,6 +163,10 @@ pub(super) struct Session {
     /// Whether the latency graph marks route changes, alerts and recoveries.
     pub show_events: bool,
     pub graph_style: GraphStyle,
+    pub trace_layout: TraceLayout,
+    pub spark_span: Option<f64>,
+    pub show_round_trip: bool,
+    pub stacked_meta_width: Option<f32>,
 }
 impl Default for Session {
     fn default() -> Self {
@@ -172,6 +196,10 @@ impl Default for Session {
             extra_columns_added: true,
             show_events: false,
             graph_style: GraphStyle::default(),
+            trace_layout: TraceLayout::default(),
+            spark_span: None,
+            show_round_trip: false,
+            stacked_meta_width: None,
         }
     }
 }
@@ -216,6 +244,16 @@ impl Session {
         );
         if !state.span.is_finite() || state.span < 0.0 {
             return Err("invalid time span".into());
+        }
+        if let Some(s) = state.spark_span
+            && (!s.is_finite() || s < 0.0)
+        {
+            state.spark_span = None;
+        }
+        if let Some(w) = state.stacked_meta_width
+            && (!w.is_finite() || w <= 0.0)
+        {
+            state.stacked_meta_width = None;
         }
         if !state.extra_columns_added {
             for column in EXTRA_COLUMNS {
@@ -702,5 +740,36 @@ mod tests {
         trace.apply(sample(2000, &[Some(12.0)]), true);
         assert_eq!(trace.disk_start, Some(1000));
         assert_eq!(trace.period(0.0), (1.0, 2.0));
+    }
+
+    #[test]
+    fn session_decodes_trace_layout_with_default_and_round_trip() {
+        let legacy = Session::decode(r#"{"version":1}"#).unwrap();
+        assert_eq!(legacy.trace_layout, TraceLayout::Table);
+
+        for layout in [TraceLayout::Table, TraceLayout::Stacked, TraceLayout::Split] {
+            let session = Session {
+                trace_layout: layout,
+                spark_span: Some(60.0),
+                ..Session::default()
+            };
+            let encoded = serde_json::to_string(&session).unwrap();
+            let decoded = Session::decode(&encoded).unwrap();
+            assert_eq!(decoded.trace_layout, layout);
+            assert_eq!(decoded.spark_span, Some(60.0));
+        }
+
+        assert_eq!(legacy.spark_span, None);
+        assert!(!legacy.show_round_trip);
+        let follow = Session {
+            spark_span: Some(0.0),
+            show_round_trip: true,
+            ..Session::default()
+        };
+        let decoded_follow = Session::decode(&serde_json::to_string(&follow).unwrap()).unwrap();
+        assert_eq!(decoded_follow.spark_span, Some(0.0));
+        assert!(decoded_follow.show_round_trip);
+        let invalid = Session::decode(r#"{"version":1,"sparkSpan":-5.0}"#).unwrap();
+        assert_eq!(invalid.spark_span, None);
     }
 }

@@ -10,6 +10,10 @@ impl Window {
     ) -> bool {
         menu_rows(ui);
         let mut changed = false;
+        if key == Some("spark") {
+            changed |= spark_scale_menu(ui, &mut session.spark_span);
+            ui.separator();
+        }
         let mut order = ordered_columns(session);
         if let Some(at) = key.and_then(|key| order.iter().position(|id| id == key)) {
             for (label, next) in [

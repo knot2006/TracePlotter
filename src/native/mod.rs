@@ -216,7 +216,7 @@ impl DeferredDesktop {
         frame > *self.first_frame.get_or_insert(frame)
     }
 }
-const COLUMNS: [(&str, &str); 16] = [
+const COLUMNS: [(&str, &str); 17] = [
     ("ip", "IP"),
     ("name", "Name"),
     ("loss", "Loss"),
@@ -232,6 +232,7 @@ const COLUMNS: [(&str, &str); 16] = [
     ("p99", "p99"),
     ("lossBurst", "Longest loss"),
     ("mos", "MOS"),
+    ("spark", "Trend"),
     ("bar", "Latency bar"),
 ];
 enum Job {
@@ -260,6 +261,8 @@ struct Window {
     update: Option<String>,
     end: Option<f64>,
     pinned: Option<f64>,
+    stacked_hover: Option<f32>,
+    stacked_meta_width: Option<f32>,
     editing: Option<(Config, bool)>,
     columns_open: bool,
     reset_columns: bool,
@@ -407,6 +410,8 @@ impl Window {
             update: None,
             end: None,
             pinned: None,
+            stacked_hover: None,
+            stacked_meta_width: None,
             editing: None,
             columns_open: false,
             reset_columns: false,
@@ -910,6 +915,8 @@ impl Window {
                             self.columns_open = true;
                             ui.close();
                         }
+                        changed |= layout_menu(ui, "Layout", &mut session.trace_layout);
+                        changed |= spark_scale_menu(ui, &mut session.spark_span);
                         changed |= graphs::style_menu(ui, &mut session.graph_style);
                         if ui
                             .add_enabled(
@@ -1131,10 +1138,12 @@ impl Window {
             .into_iter()
             .filter(|id| !session.hidden_columns.contains(id))
             .collect::<Vec<_>>();
+        let row_count =
+            trace.rows.len() + usize::from(session.show_round_trip || trace.rows.is_empty());
         let height = self
             .table_height
             .or(session.table_height)
-            .unwrap_or((trace.rows.len() + 1) as f32 * 32.0)
+            .unwrap_or(row_count as f32 * 32.0)
             // The header and one row stay, so the splitter below cannot be dragged away; only
             // a window too small for any table hides it.
             .clamp(
@@ -1189,11 +1198,13 @@ impl Window {
                                         "loss" => 68.0,
                                         "median" | "p95" | "p99" => 72.0,
                                         "lossBurst" => 172.0,
+                                        "spark" => 128.0,
                                         _ => 64.0,
                                     },
                                 ),
                             )
-                            .at_least(40.0)
+                            .at_least(if id == "spark" { 96.0 } else { 40.0 })
+                            .clip(id == "spark")
                         };
                     table = table.column(column);
                 }
@@ -1218,11 +1229,12 @@ impl Window {
                         });
                         for id in &columns {
                             row.col(|ui| {
-                                let direction = if ["ip", "name", "bar"].contains(&id.as_str()) {
-                                    egui::Layout::left_to_right(egui::Align::Center)
-                                } else {
-                                    egui::Layout::right_to_left(egui::Align::Center)
-                                };
+                                let direction =
+                                    if ["ip", "name", "spark", "bar"].contains(&id.as_str()) {
+                                        egui::Layout::left_to_right(egui::Align::Center)
+                                    } else {
+                                        egui::Layout::right_to_left(egui::Align::Center)
+                                    };
                                 ui.with_layout(direction, |ui| {
                                     ui.add_space(10.0);
                                     let scale = bar_max / self.bar_zoom;
@@ -1236,6 +1248,8 @@ impl Window {
                                                 ""
                                             }
                                         )
+                                    } else if id == "spark" {
+                                        format!("Trend ({})", spark_span_label(trace.spark_span))
                                     } else {
                                         COLUMNS
                                             .iter()
@@ -1272,7 +1286,7 @@ impl Window {
                                 }
                             }
                         }
-                        body.rows(32.0, trace.rows.len() + 1, |mut row| {
+                        body.rows(32.0, row_count, |mut row| {
                             let hop = trace.rows.get(row.index());
                             let ttl = hop.map_or(0, |h| h.ttl);
                             let stats = hop.map_or(trace.total, |h| h.stats);
@@ -1319,6 +1333,35 @@ impl Window {
                                             &session.settings,
                                             &mut self.bar_zoom,
                                         );
+                                    } else if id == "spark" {
+                                        let values = hop.map_or(&trace.spark, |h| &h.spark);
+                                        let (rect, response) = ui.allocate_exact_size(
+                                            egui::vec2(
+                                                ui.available_width().max(1.0),
+                                                ui.available_height().max(1.0),
+                                            ),
+                                            egui::Sense::hover(),
+                                        );
+                                        let (lo, hi) = spark_bounds(values);
+                                        draw_hop_spark(
+                                            ui.painter(),
+                                            ui.ctx(),
+                                            rect.shrink2(egui::vec2(4.0, 3.0)),
+                                            values,
+                                            trace.spark_slots,
+                                            &session.settings,
+                                            session.graph_style,
+                                            None,
+                                            false,
+                                        );
+                                        response.on_hover_text(format!(
+                                            "Trend ({}) {lo:.1}–{hi:.1} ms · Min {}, avg {}, max {}, loss {:.1}%",
+                                            spark_span_label(trace.spark_span),
+                                            ms(stats.min),
+                                            ms(stats.avg),
+                                            ms(stats.max),
+                                            stats.loss_pct
+                                        ));
                                     } else if id == "ip" || id == "name" {
                                         ui.add_space(10.0);
                                         // Selectable text would take the pointer from the row,
@@ -1993,7 +2036,9 @@ impl eframe::App for Window {
                     if let Some(error) = &trace.error {
                         ui.colored_label(palette(ui.ctx()).bad, error);
                     }
-                    changed |= self.table(ui, trace, &mut session, &snapshot);
+                    if session.trace_layout != model::TraceLayout::Stacked {
+                        changed |= self.table(ui, trace, &mut session, &snapshot);
+                    }
                 } else {
                     changed |= self.summary(ui, &snapshot, &mut session);
                     if snapshot.traces.is_empty() {
@@ -2002,7 +2047,7 @@ impl eframe::App for Window {
                     }
                 }
                 let has_graph_selection = if active.is_some() {
-                    !self.selected.is_empty()
+                    !self.selected.is_empty() || session.trace_layout != model::TraceLayout::Table
                 } else {
                     snapshot.traces.iter().any(|trace| session.compare.contains(&trace.config.session_id))
                 };
@@ -2010,6 +2055,17 @@ impl eframe::App for Window {
                 let old_span = session.span;
                 changed |= self.period_bar(ui, &snapshot, active, &mut session);
                 let graph_budget = (ui.available_height() - 35.0).max(0.0);
+                if let Some(trace) = active
+                    && session.trace_layout != model::TraceLayout::Table
+                {
+                    changed |= self.stacked_hops(
+                        ui,
+                        trace,
+                        &mut session,
+                        snapshot.plot_range[1],
+                        graph_budget,
+                    );
+                } else {
                 let graph = egui::ScrollArea::vertical()
                     .id_salt("graphs-scroll")
                     .max_height(graph_budget)
@@ -2051,6 +2107,7 @@ impl eframe::App for Window {
                             self.export(ui, &image, kind);
                         }
                     }
+                }
                 }
                 self.history_slider(ui, &snapshot, &session);
                 // Back to live, however it happened, ends the inspection of an event.
@@ -2474,6 +2531,7 @@ fn column_title(id: &str) -> Option<&'static str> {
         "max" => "Slowest reply in ms",
         "jitter" => "Average change between consecutive replies in ms",
         "mos" => "Estimated call quality, from 1 (bad) to 4.5 (excellent)",
+        "spark" => "Latency and packet loss over the displayed period",
         "bar" => "Range, average and latest reply on one scale, with loss as a red bar",
         "median" => "Middle reply latency in ms",
         "p95" => "95% of replies were at or below this latency in ms",
@@ -2544,12 +2602,231 @@ fn cell(
 #[cfg(all(test, feature = "ui-tests"))]
 mod tests;
 
-fn spark(ui: &mut egui::Ui, values: &[Option<f64>]) {
+fn layout_menu(
+    ui: &mut egui::Ui,
+    label: impl Into<egui::WidgetText>,
+    layout: &mut model::TraceLayout,
+) -> bool {
+    let mut changed = false;
+    ui.menu_button(label, |ui| {
+        menu_rows(ui);
+        for value in [
+            model::TraceLayout::Table,
+            model::TraceLayout::Stacked,
+            model::TraceLayout::Split,
+        ] {
+            if ui.selectable_value(layout, value, value.label()).changed() {
+                changed = true;
+                ui.close();
+            }
+        }
+    });
+    changed
+}
+
+fn spark_span_label(span: f64) -> String {
+    if span >= 3600.0 && (span % 3600.0).abs() < 0.5 {
+        format!("{}h", (span / 3600.0).round() as u64)
+    } else if span >= 60.0 && (span % 60.0).abs() < 0.5 {
+        format!("{}m", (span / 60.0).round() as u64)
+    } else {
+        format!("{}s", span.round() as u64)
+    }
+}
+
+pub(super) fn spark_scale_menu(ui: &mut egui::Ui, span: &mut Option<f64>) -> bool {
+    let mut changed = false;
+    ui.menu_button("Trend scale", |ui| {
+        menu_rows(ui);
+        for (label, value) in [
+            ("Default", None),
+            ("Follow period", Some(0.0)),
+            ("30 seconds", Some(30.0)),
+            ("1 minute", Some(60.0)),
+            ("5 minutes", Some(300.0)),
+            ("15 minutes", Some(900.0)),
+            ("1 hour", Some(3600.0)),
+        ] {
+            if ui.selectable_value(span, value, label).changed() {
+                changed = true;
+                ui.close();
+            }
+        }
+    });
+    changed
+}
+
+fn spark_bounds(values: &[app::SparkPoint]) -> (f64, f64) {
+    let mut min_val = f64::INFINITY;
+    let mut max_val = f64::NEG_INFINITY;
+    for v in values.iter().filter_map(|p| p.rtt()) {
+        min_val = min_val.min(v);
+        max_val = max_val.max(v);
+    }
+    if !min_val.is_finite() {
+        return (0.0, 50.0);
+    }
+    let center = (min_val + max_val) * 0.5;
+    let half = ((max_val - min_val) * 0.5 * 1.25).max(0.75);
+    let lo = (center - half).max(0.0);
+    let mut hi = center + half;
+    if lo == 0.0 {
+        hi = hi.max(max_val * 1.2).max(1.0);
+    }
+    (lo, hi)
+}
+
+fn spark_hover_slot(frac: f32, len: usize, slots: usize) -> (usize, Option<usize>) {
+    let cap = slots.max(len).max(1);
+    let slot = ((frac.clamp(0.0, 1.0) * cap.saturating_sub(1) as f32).round() as usize)
+        .min(cap.saturating_sub(1));
+    let offset = cap - len;
+    (slot, slot.checked_sub(offset))
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "sparkline painter shares options across table cells and stacked rows"
+)]
+fn draw_hop_spark(
+    painter: &egui::Painter,
+    ctx: &egui::Context,
+    rect: egui::Rect,
+    values: &[app::SparkPoint],
+    slots: usize,
+    settings: &logic::Settings,
+    style: model::GraphStyle,
+    hover_frac: Option<f32>,
+    show_y_max: bool,
+) {
+    if rect.width() < 2.0 || rect.height() < 2.0 || values.is_empty() {
+        return;
+    }
+
+    let (lo, hi) = spark_bounds(values);
+    let span = (hi - lo).max(1e-6);
+    let n = values.len();
+    let capacity = slots.max(n).max(1);
+    let offset = capacity - n;
+    let x_slot = |slot: usize| {
+        rect.left() + slot as f32 / capacity.saturating_sub(1).max(1) as f32 * rect.width()
+    };
+    let x_at = |i: usize| x_slot(offset + i);
+    let y_at = |v: f64| {
+        let frac = ((v - lo) / span).clamp(0.0, 1.0) as f32;
+        rect.bottom() - 1.0 - frac * (rect.height() - 2.0)
+    };
+
+    // Merge contiguous Loss samples into full-height blocks; Empty gaps stay blank.
+    let half_step = rect.width() / capacity.saturating_sub(1).max(1) as f32 * 0.5;
+    let loss_color = palette(ctx).bad.gamma_multiply(0.45);
+    let mut i = 0;
+    while i < n {
+        if values[i] == app::SparkPoint::Loss {
+            let start = i;
+            while i + 1 < n && values[i + 1] == app::SparkPoint::Loss {
+                i += 1;
+            }
+            let x0 = (x_at(start) - half_step).max(rect.left());
+            let x1 = (x_at(i) + half_step).min(rect.right());
+            let bar =
+                egui::Rect::from_min_max(egui::pos2(x0, rect.top()), egui::pos2(x1, rect.bottom()));
+            painter.rect_filled(bar, 0.0, loss_color);
+        }
+        i += 1;
+    }
+
+    if style == model::GraphStyle::Dots {
+        for (i, value) in values.iter().enumerate() {
+            if let Some(v) = value.rtt() {
+                painter.circle_filled(
+                    egui::pos2(x_at(i), y_at(v)),
+                    1.6,
+                    latency_color(ctx, Some(v), settings),
+                );
+            }
+        }
+    } else if n == 1 {
+        if let Some(v) = values[0].rtt() {
+            painter.circle_filled(
+                egui::pos2(x_at(0), y_at(v)),
+                1.6,
+                latency_color(ctx, Some(v), settings),
+            );
+        }
+    } else {
+        let mut run_points: Vec<egui::Pos2> = Vec::new();
+        let mut run_color: Option<Color32> = None;
+        let flush_run = |points: &mut Vec<egui::Pos2>, color: &mut Option<Color32>| {
+            if points.len() >= 2
+                && let Some(c) = *color
+            {
+                painter.add(egui::Shape::line(
+                    std::mem::take(points),
+                    egui::Stroke::new(1.5, c),
+                ));
+            } else {
+                points.clear();
+            }
+            *color = None;
+        };
+
+        for i in 1..n {
+            if let (Some(v0), Some(v1)) = (values[i - 1].rtt(), values[i].rtt()) {
+                let p0 = egui::pos2(x_at(i - 1), y_at(v0));
+                let p1 = egui::pos2(x_at(i), y_at(v1));
+                let color = latency_color(ctx, Some(v0.max(v1)), settings);
+                if run_color != Some(color) {
+                    flush_run(&mut run_points, &mut run_color);
+                    run_points.push(p0);
+                    run_color = Some(color);
+                } else if run_points.is_empty() {
+                    run_points.push(p0);
+                }
+                if style == model::GraphStyle::Steps {
+                    run_points.push(egui::pos2(p1.x, p0.y));
+                }
+                run_points.push(p1);
+            } else {
+                flush_run(&mut run_points, &mut run_color);
+            }
+        }
+        flush_run(&mut run_points, &mut run_color);
+    }
+
+    if show_y_max {
+        painter.text(
+            rect.left_top() + egui::vec2(2.0, 1.0),
+            egui::Align2::LEFT_TOP,
+            format!("{lo:.1}–{hi:.1} ms"),
+            egui::FontId::proportional(10.0),
+            palette(ctx).muted,
+        );
+    }
+
+    if let Some(frac) = hover_frac {
+        let (slot, index) = spark_hover_slot(frac, n, slots);
+        let cx = x_slot(slot);
+        let pal = palette(ctx);
+        painter.line_segment(
+            [egui::pos2(cx, rect.top()), egui::pos2(cx, rect.bottom())],
+            egui::Stroke::new(1.0, pal.accent),
+        );
+        if let Some(i) = index
+            && let Some(v) = values[i].rtt()
+        {
+            let grade = latency_color(ctx, Some(v), settings);
+            painter.circle_filled(egui::pos2(cx, y_at(v)), 3.5, grade);
+        }
+    }
+}
+
+fn spark(ui: &mut egui::Ui, values: &[app::SparkPoint]) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(160.0, 24.0), egui::Sense::hover());
-    let top = values.iter().flatten().copied().fold(1.0, f64::max);
+    let top = values.iter().filter_map(|p| p.rtt()).fold(1.0, f64::max);
     let mut previous = None;
     for (i, value) in values.iter().enumerate() {
-        let next = value.map(|v| {
+        let next = value.rtt().map(|v| {
             egui::pos2(
                 rect.left()
                     + i as f32 / values.len().saturating_sub(1).max(1) as f32 * rect.width(),

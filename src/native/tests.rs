@@ -91,12 +91,23 @@ pub(super) fn fixture(active: &str) -> Snapshot {
                     name: format!("router{}.example", hop.ttl),
                     stats: hop.stats(1000.0, 1600.0),
                     extras: None,
+                    spark: vec![
+                        app::SparkPoint::Reply(f64::from(hop.ttl) * 20.0),
+                        app::SparkPoint::Loss,
+                        app::SparkPoint::Reply(f64::from(hop.ttl) * 22.0),
+                    ],
                 })
                 .collect(),
             total: stats,
             total_extras: None,
             details_period: None,
-            spark: vec![Some(20.0), None, Some(30.0)],
+            spark: vec![
+                app::SparkPoint::Reply(20.0),
+                app::SparkPoint::Loss,
+                app::SparkPoint::Reply(30.0),
+            ],
+            spark_span: 600.0,
+            spark_slots: app::SPARK_BUCKETS,
             events: vec![],
             from: 1000.0,
             to: 1600.0,
@@ -1183,6 +1194,7 @@ fn detailed_columns_show_the_controller_values() {
     let (mut h, _commands) = harness("demo-one", [1440.0, 900.0]);
     let mut snapshot = fixture("demo-one");
     snapshot.session.hidden_columns = vec!["mos".into()];
+    snapshot.session.show_round_trip = true;
     snapshot.traces[0].total_extras = Some(logic::Extras {
         median: Some(12.3),
         p95: Some(45.6),
@@ -1371,7 +1383,7 @@ fn clicking_into_a_preset_field_opens_its_list() {
 fn latency_column_shrinks_with_the_window() {
     let (mut h, _commands) = harness("demo-one", [1440.0, 720.0]);
     h.run();
-    h.set_size(egui::vec2(1100.0, 720.0));
+    h.set_size(egui::vec2(1240.0, 720.0));
     h.run();
     // The table fits the narrower window again, so there is nothing to scroll sideways.
     let before = h.get_by_label("Hop").rect().left();
@@ -1394,4 +1406,106 @@ fn clicking_a_cell_text_selects_its_row() {
     h.get_by_label("router3.example").click();
     h.run();
     assert_eq!(h.state().selected, vec![3]);
+}
+
+#[test]
+fn trace_layout_switches_and_renders_stacked_and_split_views() {
+    for (button, expected) in [
+        ("Stacked all hops", model::TraceLayout::Stacked),
+        ("Split", model::TraceLayout::Split),
+    ] {
+        let (mut h, commands) = harness("demo-one", [1440.0, 900.0]);
+        h.run();
+        h.get_by_label("Layout: Table").click();
+        h.run();
+        h.get_by_label(button).click();
+        h.run();
+        assert!(
+            commands.try_iter().any(|c| matches!(
+                c,
+                Command::Preferences(session) if session.trace_layout == expected
+            )),
+            "expected Preferences for {button}"
+        );
+    }
+
+    for (layout, expect_table, expect_stacked) in [
+        (model::TraceLayout::Table, true, false),
+        (model::TraceLayout::Stacked, false, true),
+        (model::TraceLayout::Split, true, true),
+    ] {
+        let mut snapshot = fixture("demo-one");
+        snapshot.session.trace_layout = layout;
+        let (runtime, _commands) = Runtime::fixture(snapshot);
+        let mut h = Harness::builder()
+            .with_size([1440.0, 900.0])
+            .build_eframe(|cc| {
+                apply_theme(&cc.egui_ctx, Theme::Dark);
+                theme::set_transparency(&cc.egui_ctx, 0.15);
+                let mut window = Window::with_runtime(runtime);
+                window.placed = true;
+                window.window_state = None;
+                window
+            });
+        h.run();
+        assert_eq!(h.query_by_label("Trend (10m)").is_some(), expect_table);
+        assert_eq!(
+            h.query_by_label("Hover any hop graph for a synchronized crosshair across all hops")
+                .is_some(),
+            expect_stacked
+        );
+    }
+
+    let (mut h, _commands) = harness("demo-one", [1440.0, 900.0]);
+    h.run();
+    assert!(h.query_by_label("RT").is_none());
+
+    let (mut h, commands) = harness("settings", [1440.0, 900.0]);
+    h.run();
+    h.get_by_label("Display").click();
+    h.run();
+    h.get_by_role_and_label(egui::accesskit::Role::Switch, "Show Round trip row")
+        .click();
+    h.run();
+    assert!(
+        commands
+            .try_iter()
+            .any(|c| matches!(c, Command::Preferences(session) if session.show_round_trip)),
+        "expected Preferences with show_round_trip"
+    );
+
+    let mut snapshot = fixture("demo-one");
+    snapshot.session.show_round_trip = true;
+    let (runtime, _commands) = Runtime::fixture(snapshot);
+    let mut h = Harness::builder()
+        .with_size([1440.0, 900.0])
+        .build_eframe(|cc| {
+            apply_theme(&cc.egui_ctx, Theme::Dark);
+            theme::set_transparency(&cc.egui_ctx, 0.15);
+            let mut window = Window::with_runtime(runtime);
+            window.placed = true;
+            window.window_state = None;
+            window
+        });
+    h.run();
+    assert!(h.query_by_label("RT").is_some());
+}
+
+#[test]
+fn spark_bounds_centers_flat_hops_and_clamps_sub_ms_floor() {
+    assert_eq!(
+        super::spark_bounds(&[app::SparkPoint::Loss, app::SparkPoint::Empty]),
+        (0.0, 50.0)
+    );
+
+    let (lo, hi) =
+        super::spark_bounds(&[app::SparkPoint::Reply(22.0), app::SparkPoint::Reply(22.4)]);
+    assert!(lo > 20.0);
+    assert!(((lo + hi) * 0.5 - 22.2).abs() < 1e-6);
+    assert!(hi - lo >= 1.5);
+
+    let (sub_lo, sub_hi) =
+        super::spark_bounds(&[app::SparkPoint::Reply(0.4), app::SparkPoint::Reply(0.5)]);
+    assert_eq!(sub_lo, 0.0);
+    assert!(sub_hi >= 1.0);
 }

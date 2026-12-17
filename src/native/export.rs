@@ -38,7 +38,10 @@ fn save_dialog(snapshot: &Snapshot, kind: &str, extension: &str) -> Option<PathB
 pub(super) fn report(snapshot: &Snapshot, comma: bool) -> String {
     let shown = ordered_columns(&snapshot.session)
         .into_iter()
-        .filter(|id| id != "bar" && !snapshot.session.hidden_columns.contains(id))
+        .filter(|id| {
+            !["bar", "spark"].contains(&id.as_str())
+                && !snapshot.session.hidden_columns.contains(id)
+        })
         .collect::<Vec<_>>();
     let headers = std::iter::once("Hop".to_owned())
         .chain(shown.iter().map(|id| {
@@ -498,7 +501,10 @@ fn report_pages(
 ) -> Result<Vec<image::RgbaImage>, String> {
     let shown = ordered_columns(&snapshot.session)
         .into_iter()
-        .filter(|id| id != "bar" && !snapshot.session.hidden_columns.contains(id))
+        .filter(|id| {
+            !["bar", "spark"].contains(&id.as_str())
+                && !snapshot.session.hidden_columns.contains(id)
+        })
         .collect::<Vec<_>>();
     let mut pages = vec![];
     for trace in traces(snapshot) {
@@ -830,7 +836,7 @@ mod tests {
         trace.rows = vec![row; 64];
         let shown = COLUMNS
             .iter()
-            .filter(|c| c.0 != "bar")
+            .filter(|c| !["bar", "spark"].contains(&c.0))
             .map(|c| c.0.to_owned())
             .collect::<Vec<_>>();
         let ctx = egui::Context::default();

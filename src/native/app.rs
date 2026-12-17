@@ -15,6 +15,25 @@ pub(super) struct View {
     pub end: Option<f64>,
     pub width: usize,
 }
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum SparkPoint {
+    /// No probe was recorded in this bucket (pause or unrecorded gap).
+    Empty,
+    /// Probes were sent in this bucket, but none received a reply.
+    Loss,
+    /// At least one probe replied; holds the peak latency in ms.
+    Reply(f64),
+}
+
+impl SparkPoint {
+    pub fn rtt(self) -> Option<f64> {
+        match self {
+            Self::Reply(v) => Some(v),
+            Self::Empty | Self::Loss => None,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct Row {
     pub ttl: u8,
@@ -24,6 +43,7 @@ pub(super) struct Row {
     /// Median, percentiles and loss bursts, when a detailed column is shown; `None` while
     /// older history is still being read.
     pub extras: Option<Extras>,
+    pub spark: Vec<SparkPoint>,
 }
 #[derive(Clone)]
 pub(super) struct TraceView {
@@ -41,7 +61,9 @@ pub(super) struct TraceView {
     /// The period the detailed columns were read for, when it reaches past the samples in
     /// memory; `None` while that read is pending.
     pub details_period: Option<Option<(f64, f64)>>,
-    pub spark: Vec<Option<f64>>,
+    pub spark: Vec<SparkPoint>,
+    pub spark_span: f64,
+    pub spark_slots: usize,
     pub events: Vec<Value>,
     pub from: f64,
     pub to: f64,
@@ -483,11 +505,15 @@ impl Controller {
                     self.session.column_order = s.column_order;
                     self.session.column_widths = s.column_widths;
                     self.session.table_height = s.table_height;
+                    self.session.stacked_meta_width = s.stacked_meta_width;
                     self.session.span = s.span;
 
                     self.session.check_updates = s.check_updates;
                     self.session.show_events = s.show_events;
                     self.session.graph_style = s.graph_style;
+                    self.session.trace_layout = s.trace_layout;
+                    self.session.spark_span = s.spark_span;
+                    self.session.show_round_trip = s.show_round_trip;
                     if self.session.mcp != s.mcp {
                         self.mcp_choice = s.mcp;
                     }
@@ -1131,6 +1157,31 @@ impl Controller {
                     },
                 )
             };
+            let (trace_from, trace_to) = trace.period(0.0);
+            let main_span = (end - start).max(interval);
+            let recorded = if trace_from > 0.0 && end >= trace_from {
+                end - trace_from
+            } else {
+                0.0
+            };
+            let effective_spark_span = match self.session.spark_span {
+                None => {
+                    let width_px = if self.session.trace_layout == model::TraceLayout::Stacked {
+                        800.0
+                    } else {
+                        self.session
+                            .column_widths
+                            .get("spark")
+                            .copied()
+                            .unwrap_or(128.0)
+                    };
+                    default_spark_span(width_px, recorded, main_span, interval)
+                }
+                Some(0.0) => main_span,
+                Some(s) => s,
+            };
+            let spark_start = (end - effective_spark_span).max(0.0);
+            let spark_slots = spark_slots(effective_spark_span, interval);
             let rows = trace
                 .hops
                 .iter()
@@ -1145,6 +1196,7 @@ impl Controller {
                     name: hop.name.clone().unwrap_or_default(),
                     stats: total(hop.ttl, hop),
                     extras: extras(hop.ttl, hop),
+                    spark: hop_spark(hop, hop.ttl, disk, spark_start, end, interval),
                 })
                 .collect();
             snapshot.traces.push(TraceView {
@@ -1159,20 +1211,12 @@ impl Controller {
                 total: total(0, &trace.target),
                 total_extras: extras(0, &trace.target),
                 details_period: details.map(|found| found.map(|(period, _)| period)),
-                spark: if let Some(disk) = disk {
-                    let values = disk
-                        .hops
-                        .iter()
-                        .find(|h| h.ttl == 0)
-                        .map(|h| h.stretches.iter().map(|s| s.tally.max).collect::<Vec<_>>())
-                        .unwrap_or_default();
-                    sparkline(&values)
-                } else {
-                    sparkline(&trace.target.rtts[trace.target.bounds(start, end)])
-                },
+                spark: hop_spark(&trace.target, 0, disk, spark_start, end, interval),
+                spark_span: effective_spark_span,
+                spark_slots,
                 events: trace.events.clone(),
-                from: trace.period(0.0).0,
-                to: trace.period(0.0).1,
+                from: trace_from,
+                to: trace_to,
             });
             if active {
                 for ttl in hops {
@@ -1427,17 +1471,124 @@ fn graph(hop: &Hop, from: f64, to: f64, width: f64, interval: f64, pixels: usize
     logic::thin(&data, &breaks, width, 2)
 }
 
-fn sparkline(rtts: &[Option<f64>]) -> Vec<Option<f64>> {
-    let n = rtts.len().min(160);
-    (0..n)
-        .map(|i| {
-            rtts[i * rtts.len() / n..(i + 1) * rtts.len() / n]
+fn hop_spark(
+    hop: &Hop,
+    ttl: u8,
+    disk: Option<&Range>,
+    start: f64,
+    end: f64,
+    interval: f64,
+) -> Vec<SparkPoint> {
+    if let Some(disk) = disk {
+        if let Some(h) = disk.hops.iter().find(|h| h.ttl == ttl) {
+            time_sparkline(
+                h.stretches
+                    .iter()
+                    .filter(|s| {
+                        s.tally.sent > 0 && {
+                            let t = s.t as f64 / 1000.0;
+                            t >= start && t <= end
+                        }
+                    })
+                    .map(|s| (s.t as f64 / 1000.0, s.tally.max)),
+                start,
+                end,
+                interval,
+            )
+        } else {
+            Vec::new()
+        }
+    } else {
+        let b = hop.bounds(start, end);
+        time_sparkline(
+            hop.times[b.clone()]
                 .iter()
-                .flatten()
                 .copied()
-                .reduce(f64::max)
-        })
-        .collect()
+                .zip(hop.rtts[b].iter().copied()),
+            start,
+            end,
+            interval,
+        )
+    }
+}
+
+pub(super) const SPARK_BUCKETS: usize = 160;
+
+fn default_spark_span(width_px: f32, recorded: f64, main_span: f64, interval: f64) -> f64 {
+    // Aim for ~2.5 px per slot so steps stay readable without squishing or stretching.
+    let target_slots = ((width_px - 8.0).max(24.0) / 2.5) as f64;
+    let width_span = target_slots * interval.max(0.1);
+    const STEPS: [f64; 6] = [30.0, 60.0, 120.0, 300.0, 900.0, 3600.0];
+    let fit = STEPS
+        .into_iter()
+        .find(|&step| step >= width_span)
+        .unwrap_or(main_span);
+    let have = STEPS
+        .into_iter()
+        .find(|&step| step >= recorded)
+        .unwrap_or(main_span);
+    fit.min(have).min(main_span).max(1.0)
+}
+
+fn spark_grid(span: f64, interval: f64) -> (f64, usize) {
+    let interval = interval.max(0.1);
+    let span = span.max(interval);
+    let bucket_sec = ((span / SPARK_BUCKETS as f64).max(interval) / interval)
+        .ceil()
+        .max(1.0)
+        * interval;
+    let slots = ((span / bucket_sec).round() as usize).clamp(1, SPARK_BUCKETS);
+    (bucket_sec, slots)
+}
+
+pub(super) fn spark_slots(span: f64, interval: f64) -> usize {
+    spark_grid(span, interval).1
+}
+
+fn time_sparkline(
+    samples: impl Iterator<Item = (f64, Option<f64>)>,
+    start: f64,
+    end: f64,
+    interval: f64,
+) -> Vec<SparkPoint> {
+    let (bucket_sec, slots) = spark_grid(end - start, interval);
+
+    let mut collected = Vec::new();
+    let mut min_bucket = i64::MAX;
+    let mut max_bucket = i64::MIN;
+    for (t, rtt) in samples {
+        let b = (t / bucket_sec).floor() as i64;
+        min_bucket = min_bucket.min(b);
+        max_bucket = max_bucket.max(b);
+        collected.push((b, rtt));
+    }
+    if collected.is_empty() {
+        return Vec::new();
+    }
+
+    let last = ((end / bucket_sec).floor() as i64).max(max_bucket);
+    let first = min_bucket.max(last + 1 - slots as i64);
+    let len = usize::try_from(last - first + 1).unwrap_or(0);
+    let mut buckets = vec![SparkPoint::Empty; len];
+    for (b, rtt) in collected {
+        if b >= first && b <= last {
+            let slot = &mut buckets[(b - first) as usize];
+            match rtt {
+                Some(rtt) => {
+                    *slot = SparkPoint::Reply(match *slot {
+                        SparkPoint::Reply(prev) => prev.max(rtt),
+                        SparkPoint::Empty | SparkPoint::Loss => rtt,
+                    });
+                }
+                None => {
+                    if *slot == SparkPoint::Empty {
+                        *slot = SparkPoint::Loss;
+                    }
+                }
+            }
+        }
+    }
+    buckets
 }
 fn stretches(hop: &Hop, from: f64, to: f64, width: f64) -> Vec<Stretch> {
     let mut buckets = BTreeMap::<u64, Tally>::new();
@@ -1779,5 +1930,70 @@ mod tests {
             dense.lo.iter().flatten().copied().reduce(f64::min),
             Some(10.0)
         );
+    }
+
+    #[test]
+    fn time_sparkline_keeps_existing_buckets_stable_as_new_samples_arrive() {
+        let make = |from: u64, to: u64| {
+            (from..to).map(|t| {
+                let rtt = Some(if t == 1050 {
+                    120.0
+                } else {
+                    15.0 + (t % 5) as f64
+                });
+                (t as f64, rtt)
+            })
+        };
+        // Span 320s with 1s interval -> bucket_sec = 2.0s.
+        let s0 = time_sparkline(make(1000, 1320), 1000.0, 1319.0, 1.0);
+        // Advance 1s inside the same 2s bucket.
+        let base = time_sparkline(make(1000, 1321), 1001.0, 1320.0, 1.0);
+        let same_bucket = time_sparkline(make(1000, 1322), 1002.0, 1321.0, 1.0);
+        assert_eq!(base.len(), same_bucket.len());
+        assert_eq!(base[..base.len() - 1], same_bucket[..same_bucket.len() - 1]);
+
+        // Advancing a full 2s bucket shifts earlier completed buckets left by 1 without altering values.
+        let next_bucket = time_sparkline(make(1000, 1324), 1004.0, 1323.0, 1.0);
+        assert_eq!(
+            base[1..base.len() - 1],
+            next_bucket[..next_bucket.len() - 2]
+        );
+        assert!(!s0.is_empty());
+
+        // Unrecorded pauses stay Empty, while recorded None probes become Loss.
+        let with_gap = time_sparkline(
+            [(100.0, Some(10.0)), (101.0, None), (105.0, Some(12.0))].into_iter(),
+            99.0,
+            105.0,
+            1.0,
+        );
+        assert_eq!(
+            with_gap,
+            vec![
+                SparkPoint::Reply(10.0),
+                SparkPoint::Loss,
+                SparkPoint::Empty,
+                SparkPoint::Empty,
+                SparkPoint::Empty,
+                SparkPoint::Reply(12.0),
+            ]
+        );
+    }
+
+    #[test]
+    fn spark_slots_fit_requested_period() {
+        assert_eq!(spark_slots(30.0, 1.0), 30);
+        assert_eq!(spark_slots(60.0, 1.0), 60);
+        assert_eq!(spark_slots(600.0, 1.0), 150);
+    }
+
+    #[test]
+    fn default_spark_span_adapts_to_column_width_and_recorded_duration() {
+        assert_eq!(default_spark_span(128.0, 600.0, 600.0, 1.0), 60.0);
+        assert_eq!(default_spark_span(128.0, 20.0, 600.0, 1.0), 30.0);
+        assert_eq!(default_spark_span(240.0, 600.0, 600.0, 1.0), 120.0);
+        assert_eq!(default_spark_span(360.0, 600.0, 600.0, 1.0), 300.0);
+        assert_eq!(default_spark_span(800.0, 600.0, 600.0, 1.0), 600.0);
+        assert_eq!(default_spark_span(128.0, 600.0, 30.0, 1.0), 30.0);
     }
 }

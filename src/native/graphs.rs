@@ -612,27 +612,71 @@ pub(super) fn show(
                     } else {
                         theme_colors.bad
                     };
-                    let width = if d.xs.len() > 1 {
-                        (d.xs.last().unwrap() - d.xs[0]) / d.xs.len() as f64
+                    if !compare && series.width == 0.0 {
+                        let step = if d.xs.len() > 1 {
+                            ((d.xs.last().unwrap() - d.xs[0]) / d.xs.len() as f64).max(0.1)
+                        } else {
+                            1.0
+                        };
+                        let mut bars = Vec::new();
+                        let mut i = 0;
+                        while i < d.xs.len() {
+                            if d.ys[i].is_none() && d.ls[i].is_some() {
+                                let start = i;
+                                while i + 1 < d.xs.len()
+                                    && d.ys[i + 1].is_none()
+                                    && d.ls[i + 1].is_some()
+                                {
+                                    i += 1;
+                                }
+                                let left = if start > 0 && d.ls[start - 1].is_some() {
+                                    d.xs[start - 1]
+                                } else {
+                                    d.xs[start] - step * 0.5
+                                };
+                                let right = if i + 1 < d.xs.len() && d.ls[i + 1].is_some() {
+                                    d.xs[i + 1]
+                                } else {
+                                    d.xs[i] + step * 0.5
+                                };
+                                bars.push(
+                                    Bar::new((left + right) * 0.5, ymax - ymin)
+                                        .base_offset(ymin)
+                                        .width((right - left).max(step * 0.1))
+                                        .fill(loss_color.gamma_multiply(0.7))
+                                        .stroke(egui::Stroke::NONE),
+                                );
+                            }
+                            i += 1;
+                        }
+                        p.bar_chart(
+                            BarChart::new("Loss", bars)
+                                .color(loss_color)
+                                .allow_hover(false),
+                        );
                     } else {
-                        1.0
-                    };
-                    let bars = loss_runs(&d.xs, &d.ls, width.max(0.1))
-                        .into_iter()
-                        .map(|(x, w, y)| {
-                            // Solid blocks; outlined bars read as hatching when dense.
-                            Bar::new(x, y / 100.0 * (ymax - ymin))
-                                .base_offset(ymin)
-                                .width(w)
-                                .fill(loss_color.gamma_multiply(0.7))
-                                .stroke(egui::Stroke::NONE)
-                        })
-                        .collect::<Vec<_>>();
-                    p.bar_chart(
-                        BarChart::new("Loss", bars)
-                            .color(loss_color)
-                            .allow_hover(false),
-                    );
+                        let width = if d.xs.len() > 1 {
+                            (d.xs.last().unwrap() - d.xs[0]) / d.xs.len() as f64
+                        } else {
+                            1.0
+                        };
+                        let bars = loss_runs(&d.xs, &d.ls, width.max(0.1))
+                            .into_iter()
+                            .map(|(x, w, y)| {
+                                // Solid blocks; outlined bars read as hatching when dense.
+                                Bar::new(x, y / 100.0 * (ymax - ymin))
+                                    .base_offset(ymin)
+                                    .width(w)
+                                    .fill(loss_color.gamma_multiply(0.7))
+                                    .stroke(egui::Stroke::NONE)
+                            })
+                            .collect::<Vec<_>>();
+                        p.bar_chart(
+                            BarChart::new("Loss", bars)
+                                .color(loss_color)
+                                .allow_hover(false),
+                        );
+                    }
                     points(
                         p,
                         d,
@@ -844,7 +888,7 @@ fn loss_runs(xs: &[f64], ls: &[Option<f64>], width: f64) -> Vec<(f64, f64, f64)>
         };
         let (start, end) = (x - width / 2.0, x + width / 2.0);
         match runs.last_mut() {
-            Some(run) if run.2 == y && start - run.1 <= width * 0.01 => run.1 = end,
+            Some(run) if run.2 == y && start - run.1 <= width * 0.5 => run.1 = end,
             _ => runs.push((start, end, y)),
         }
     }
@@ -990,6 +1034,11 @@ mod tests {
         assert_eq!(
             loss_runs(&xs, &ls, 1.0),
             vec![(0.5, 2.0, 20.0), (2.0, 1.0, 40.0), (5.5, 2.0, 40.0)]
+        );
+        // Probe timing jitter merges equal-loss bars instead of leaving thin seams.
+        assert_eq!(
+            loss_runs(&[0.0, 1.05, 2.08], &[Some(50.0); 3], 1.0),
+            vec![(1.04, 3.08, 50.0)]
         );
     }
     #[test]

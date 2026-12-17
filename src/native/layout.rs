@@ -701,7 +701,18 @@ impl Window {
                         ));
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.add_space(4.0);
                         if let Some(trace) = active {
+                            let layout_short = match session.trace_layout {
+                                model::TraceLayout::Table => "Table",
+                                model::TraceLayout::Stacked => "Stacked",
+                                model::TraceLayout::Split => "Split",
+                            };
+                            changed |= layout_menu(
+                                ui,
+                                RichText::new(format!("Layout: {layout_short}")).small(),
+                                &mut session.trace_layout,
+                            );
                             let count = logic::group_events(&trace.events).len();
                             ui.menu_button(RichText::new(format!("Events ({count})")).small(), |ui| {
                                 menu_rows(ui);
@@ -756,6 +767,374 @@ impl Window {
                         }
                     });
                 });
+            });
+        changed
+    }
+
+    pub(super) fn stacked_hops(
+        &mut self,
+        ui: &mut egui::Ui,
+        trace: &TraceView,
+        session: &mut Session,
+        to: f64,
+        budget: f32,
+    ) -> bool {
+        let mut changed = false;
+        struct StackRow<'a> {
+            ttl: u8,
+            host: &'a str,
+            addr: &'a str,
+            stats: logic::Stats,
+            values: &'a [app::SparkPoint],
+        }
+        let p = *palette(ui.ctx());
+        let rows: Vec<StackRow<'_>> = trace
+            .rows
+            .iter()
+            .map(|r| StackRow {
+                ttl: r.ttl,
+                host: if r.name.is_empty() {
+                    r.addr.as_str()
+                } else {
+                    r.name.as_str()
+                },
+                addr: r.addr.as_str(),
+                stats: r.stats,
+                values: r.spark.as_slice(),
+            })
+            .chain(
+                (session.show_round_trip || trace.rows.is_empty()).then_some(StackRow {
+                    ttl: 0,
+                    host: trace.config.host.as_str(),
+                    addr: trace.addr.as_str(),
+                    stats: trace.total,
+                    values: trace.spark.as_slice(),
+                }),
+            )
+            .collect();
+
+        egui::Frame::new()
+            .fill(p.inset)
+            .stroke(egui::Stroke::new(1.0, p.line))
+            .corner_radius(6)
+            .inner_margin(egui::Margin::same(6))
+            .show(ui, |ui| {
+                // Top synchronized hover readout strip.
+                egui::Frame::new()
+                    .fill(p.raised)
+                    .corner_radius(4)
+                    .inner_margin(egui::Margin::symmetric(8, 4))
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 10.0;
+                            if let Some(frac) = self.stacked_hover {
+                                let spark_from = (to - trace.spark_span).max(0.0);
+                                let ts = spark_from + (to - spark_from) * f64::from(frac);
+                                ui.label(
+                                    RichText::new(time::date_time(ts))
+                                        .small()
+                                        .strong()
+                                        .monospace()
+                                        .color(p.text),
+                                );
+                            } else {
+                                ui.label(
+                                    RichText::new(
+                                        "Hover any hop graph for a synchronized crosshair across all hops",
+                                    )
+                                    .small()
+                                    .color(p.muted),
+                                );
+                            }
+                        });
+                    });
+
+                ui.add_space(4.0);
+                let scroll_budget = (budget - 44.0).max(60.0);
+                let mut next_hover: Option<f32> = None;
+
+                let max_meta = (ui.available_width() * 0.65).max(180.0);
+                let min_meta = 160.0_f32.min(max_meta);
+                let meta_w = self
+                    .stacked_meta_width
+                    .or(session.stacked_meta_width)
+                    .unwrap_or(270.0)
+                    .clamp(min_meta, max_meta);
+                let scroll = egui::ScrollArea::vertical()
+                    .id_salt("stacked-hops-scroll")
+                    .max_height(scroll_budget)
+                    .min_scrolled_height(scroll_budget)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        let row_h = 48.0;
+                        for row in &rows {
+                            let selected = self.selected.contains(&row.ttl);
+                            let (row_rect, row_resp) = ui.allocate_exact_size(
+                                egui::vec2(ui.available_width(), row_h),
+                                egui::Sense::click(),
+                            );
+                            if selected {
+                                ui.painter().rect_filled(
+                                    row_rect,
+                                    3.0,
+                                    p.accent.gamma_multiply(0.10),
+                                );
+                            }
+                            ui.painter().hline(
+                                row_rect.x_range(),
+                                row_rect.bottom(),
+                                egui::Stroke::new(1.0, p.line.gamma_multiply(0.75)),
+                            );
+
+                            let meta_rect = egui::Rect::from_min_max(
+                                row_rect.min,
+                                egui::pos2(row_rect.left() + meta_w, row_rect.bottom()),
+                            );
+                            ui.painter().vline(
+                                meta_rect.right(),
+                                row_rect.y_range(),
+                                egui::Stroke::new(1.0, p.line),
+                            );
+
+                            let tag = if row.ttl == 0 {
+                                "RT".to_owned()
+                            } else {
+                                row.ttl.to_string()
+                            };
+                            ui.painter().circle_filled(
+                                egui::pos2(meta_rect.left() + 18.0, meta_rect.center().y),
+                                10.0,
+                                latency_color(ui.ctx(), row.stats.avg, &session.settings),
+                            );
+                            ui.painter().text(
+                                egui::pos2(meta_rect.left() + 18.0, meta_rect.center().y),
+                                egui::Align2::CENTER_CENTER,
+                                &tag,
+                                egui::FontId::proportional(12.0),
+                                ui.visuals().extreme_bg_color,
+                            );
+
+                            let host_rect = egui::Rect::from_min_max(
+                                egui::pos2(meta_rect.left() + 36.0, meta_rect.top() + 4.0),
+                                egui::pos2(meta_rect.right() - 78.0, meta_rect.bottom() - 4.0),
+                            );
+                            let mut host_ui = ui.new_child(
+                                egui::UiBuilder::new()
+                                    .max_rect(host_rect)
+                                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                            );
+                            host_ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 1.0;
+                                if row.host != row.addr {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(row.host).strong().color(p.text),
+                                        )
+                                        .truncate()
+                                        .selectable(false),
+                                    );
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(row.addr)
+                                                .small()
+                                                .monospace()
+                                                .color(p.muted),
+                                        )
+                                        .truncate()
+                                        .selectable(false),
+                                    );
+                                } else {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(row.addr)
+                                                .strong()
+                                                .monospace()
+                                                .color(p.text),
+                                        )
+                                        .truncate()
+                                        .selectable(false),
+                                    );
+                                }
+                            });
+
+                            let stats_rect = egui::Rect::from_min_max(
+                                egui::pos2(meta_rect.right() - 74.0, meta_rect.top() + 4.0),
+                                egui::pos2(meta_rect.right() - 8.0, meta_rect.bottom() - 4.0),
+                            );
+                            let mut stats_ui = ui.new_child(
+                                egui::UiBuilder::new()
+                                    .max_rect(stats_rect)
+                                    .layout(egui::Layout::right_to_left(egui::Align::Center)),
+                            );
+                            stats_ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 1.0;
+                                ui.with_layout(
+                                    egui::Layout::top_down(egui::Align::Max),
+                                    |ui| {
+                                        let last_str = row.stats.last.map_or_else(
+                                            || "LOSS".into(),
+                                            |v| {
+                                                if v < 10.0 {
+                                                    format!("{v:.1} ms")
+                                                } else {
+                                                    format!("{v:.0} ms")
+                                                }
+                                            },
+                                        );
+                                        let last_color = row.stats.last.map_or(p.bad, |v| {
+                                            latency_color(ui.ctx(), Some(v), &session.settings)
+                                        });
+                                        ui.label(
+                                            RichText::new(last_str)
+                                                .small()
+                                                .strong()
+                                                .monospace()
+                                                .color(last_color),
+                                        );
+                                        let loss_color = if row.stats.loss_pct >= 10.0 {
+                                            p.bad
+                                        } else if row.stats.loss_pct > 0.0 {
+                                            p.warn
+                                        } else {
+                                            p.muted
+                                        };
+                                        ui.label(
+                                            RichText::new(format!("{:.0}%", row.stats.loss_pct))
+                                                .small()
+                                                .monospace()
+                                                .color(loss_color),
+                                        );
+                                    },
+                                );
+                            });
+
+                            let graph_rect = egui::Rect::from_min_max(
+                                egui::pos2(meta_rect.right() + 6.0, row_rect.top() + 4.0),
+                                egui::pos2(row_rect.right() - 6.0, row_rect.bottom() - 4.0),
+                            );
+                            if graph_rect.width() > 4.0
+                                && let Some(pos) = row_resp.hover_pos()
+                                && graph_rect.contains(pos)
+                            {
+                                next_hover = Some(
+                                    ((pos.x - graph_rect.left()) / graph_rect.width())
+                                        .clamp(0.0, 1.0),
+                                );
+                            }
+                            draw_hop_spark(
+                                ui.painter(),
+                                ui.ctx(),
+                                graph_rect,
+                                row.values,
+                                trace.spark_slots,
+                                &session.settings,
+                                session.graph_style,
+                                self.stacked_hover,
+                                true,
+                            );
+                            if let Some(frac) = self.stacked_hover
+                                && !egui::Popup::is_any_open(ui.ctx())
+                                && !row.values.is_empty()
+                                && ui.clip_rect().contains(graph_rect.center())
+                            {
+                                let (slot, index) =
+                                    spark_hover_slot(frac, row.values.len(), trace.spark_slots);
+                                let cap = trace.spark_slots.max(row.values.len()).max(1);
+                                let cx = graph_rect.left()
+                                    + slot as f32 / cap.saturating_sub(1).max(1) as f32
+                                        * graph_rect.width();
+                                let tip = match index.map(|i| row.values[i]) {
+                                    Some(app::SparkPoint::Reply(v)) => {
+                                        let text = if v < 10.0 {
+                                            format!("{v:.1} ms")
+                                        } else {
+                                            format!("{v:.0} ms")
+                                        };
+                                        let color = if v >= session.settings.warn_ms as f64 {
+                                            latency_color(ui.ctx(), Some(v), &session.settings)
+                                        } else {
+                                            p.text
+                                        };
+                                        Some((text, color))
+                                    }
+                                    Some(app::SparkPoint::Loss) => Some(("LOSS".to_owned(), p.bad)),
+                                    Some(app::SparkPoint::Empty) | None => None,
+                                };
+                                if let Some((text, color)) = tip {
+                                    let flip = cx + 84.0 > graph_rect.right();
+                                    let (anchor, pivot) = if flip {
+                                        (
+                                            egui::pos2(cx - 8.0, graph_rect.center().y),
+                                            egui::Align2::RIGHT_CENTER,
+                                        )
+                                    } else {
+                                        (
+                                            egui::pos2(cx + 8.0, graph_rect.center().y),
+                                            egui::Align2::LEFT_CENTER,
+                                        )
+                                    };
+                                    egui::Area::new(ui.scope_id().with(("stacked-tip", row.ttl)))
+                                        .order(egui::Order::Tooltip)
+                                        .interactable(false)
+                                        .fixed_pos(anchor)
+                                        .pivot(pivot)
+                                        .show(ui.ctx(), |ui| {
+                                            egui::Frame::popup(ui.style())
+                                                .fill(p.raised)
+                                                .inner_margin(egui::Margin::symmetric(7, 3))
+                                                .show(ui, |ui| {
+                                                    ui.style_mut().wrap_mode =
+                                                        Some(egui::TextWrapMode::Extend);
+                                                    ui.label(RichText::new(text).color(color));
+                                                });
+                                        });
+                                }
+                            }
+
+                            if row_resp.clicked() {
+                                self.selected = vec![row.ttl];
+                            }
+                        }
+                    });
+
+                let divider_x = scroll.inner_rect.left() + meta_w;
+                let splitter_rect = egui::Rect::from_center_size(
+                    egui::pos2(divider_x, scroll.inner_rect.center().y),
+                    egui::vec2(8.0, scroll.inner_rect.height()),
+                );
+                let splitter = ui.interact(
+                    splitter_rect,
+                    ui.scope_id().with("stacked-meta-splitter"),
+                    egui::Sense::click_and_drag(),
+                );
+                if splitter.hovered() || splitter.dragged() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+                    ui.painter().vline(
+                        divider_x,
+                        scroll.inner_rect.y_range(),
+                        egui::Stroke::new(2.0, p.accent),
+                    );
+                }
+                if splitter.double_clicked() {
+                    self.stacked_meta_width = None;
+                    session.stacked_meta_width = None;
+                    changed = true;
+                } else if splitter.dragged() {
+                    self.stacked_meta_width =
+                        Some((meta_w + splitter.drag_delta().x).clamp(min_meta, max_meta));
+                } else if splitter.drag_stopped()
+                    && let Some(w) = self.stacked_meta_width.take()
+                {
+                    session.stacked_meta_width = Some(w);
+                    changed = true;
+                }
+
+                if self.stacked_hover != next_hover {
+                    self.stacked_hover = next_hover;
+                    ui.ctx().request_repaint();
+                }
             });
         changed
     }
@@ -1246,6 +1625,14 @@ impl Window {
                 s.bad_ms = s.bad_ms.max(s.warn_ms + 1);
             }
             2 => {
+                settings_group(ui, "Hop list", "", |ui| {
+                    changed |= switch_setting(
+                        ui,
+                        "Show Round trip row",
+                        "Show a separate RT summary row below the hops in table and stacked views.",
+                        &mut session.show_round_trip,
+                    );
+                });
                 settings_group(ui, "Compare graph", "", |ui| {
                     changed |= switch_setting(
                         ui,
