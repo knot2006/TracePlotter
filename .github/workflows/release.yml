@@ -105,7 +105,22 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create $env:TAG release/TracePlotter.exe release/TracePlotter.exe.sig "release/TracePlotter-$env:TAG-windows-x64.zip" --verify-tag --title "TracePlotter $($env:TAG.TrimStart('v'))" --generate-notes --repo $env:GITHUB_REPOSITORY
+          $ver = $env:TAG.TrimStart('v')
+          $lines = @(Get-Content CHANGELOG.md)
+          $start = [array]::IndexOf($lines, "## $ver")
+          $notesArgs = @('--generate-notes')
+          if ($start -ge 0) {
+            $body = for ($i = $start + 1; $i -lt $lines.Length; $i++) {
+              if ($lines[$i] -like '## *') { break }
+              $lines[$i]
+            }
+            $text = ($body -join "`n").Trim()
+            if ($text) {
+              [System.IO.File]::WriteAllText((Join-Path (Get-Location) 'release/notes.md'), $text)
+              $notesArgs = @('--notes-file', 'release/notes.md')
+            }
+          }
+          gh release create $env:TAG release/TracePlotter.exe release/TracePlotter.exe.sig "release/TracePlotter-$env:TAG-windows-x64.zip" --verify-tag --title "TracePlotter $ver" @notesArgs --repo $env:GITHUB_REPOSITORY
 
   # The Linux packages, added to the release the job above made. They are not signed and
   # the app does not install them itself: people update through the release page or their
