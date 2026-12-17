@@ -141,9 +141,12 @@ fn start_demo(
             }
             let sample = demo_sample(&mut rng, &look, start - ago * interval_ms);
             if let Ok(line) = serde_json::to_string(&sample) {
-                writer.append(sample.t, &line).map_err(|e| e.to_string())?;
+                writer
+                    .append_buffered(sample.t, &line)
+                    .map_err(|e| e.to_string())?;
             }
         }
+        writer.flush().map_err(|e| e.to_string())?;
     }
     let history = if with_history {
         load_history(&dir, history_rounds(interval_ms))

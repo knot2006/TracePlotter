@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, OpenOptions};
-use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
+use std::io::{BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, TcpStream, ToSocketAddrs, UdpSocket};
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::{Path, PathBuf};
@@ -221,7 +221,7 @@ fn line_time(line: &str) -> Option<u64> {
 /// drops the days that have fallen out of the kept days.
 struct HistoryWriter {
     dir: PathBuf,
-    day: Option<(u64, fs::File)>,
+    day: Option<(u64, BufWriter<fs::File>)>,
 }
 
 impl HistoryWriter {
@@ -230,18 +230,31 @@ impl HistoryWriter {
     }
 
     fn append(&mut self, t: u64, line: &str) -> std::io::Result<()> {
+        self.append_buffered(t, line)?;
+        self.flush()
+    }
+
+    fn append_buffered(&mut self, t: u64, line: &str) -> std::io::Result<()> {
         let day = t / DAY_MS;
         if self.day.as_ref().is_none_or(|(open, _)| *open != day) {
+            self.flush()?;
             let path = self.dir.join(format!("{day}.jsonl"));
             let file = OpenOptions::new().create(true).append(true).open(path)?;
             let started = self.day.is_some();
-            self.day = Some((day, file));
+            self.day = Some((day, BufWriter::new(file)));
             if started {
                 trim_days(&self.dir);
             }
         }
-        let (_, file) = self.day.as_ref().unwrap();
-        writeln!(&*file, "{line}")
+        let (_, file) = self.day.as_mut().unwrap();
+        writeln!(file, "{line}")
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        if let Some((_, file)) = self.day.as_mut() {
+            file.flush()?;
+        }
+        Ok(())
     }
 }
 
@@ -251,10 +264,10 @@ fn write_lines<'a>(dir: &Path, lines: impl IntoIterator<Item = &'a str>) -> std:
     let mut writer = HistoryWriter::new(dir.to_path_buf());
     for line in lines {
         if let Some(t) = line_time(line) {
-            writer.append(t, line)?;
+            writer.append_buffered(t, line)?;
         }
     }
-    Ok(())
+    writer.flush()
 }
 
 /// Reads the newest `max` rounds of a tab's history, after dropping the days that have
