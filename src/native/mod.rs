@@ -3113,7 +3113,7 @@ fn latency_bar(
         )
     };
     let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 0.0, p.inset);
+    painter.rect_filled(rect, 0.0, graphs::chart_surface(ui.ctx()));
     // Faint quarter ticks and dashed threshold lines align the table bar with the main graph.
     for frac in [0.25_f32, 0.5, 0.75] {
         let gx = rect.left() + frac * rect.width();
