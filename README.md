@@ -17,7 +17,7 @@ TracePlotter traces a route over and over and draws the latency and loss of ever
 the manner of PingPlotter, WinMTR or mtr. It is free and open source, and it can let AI agents read
 its traces and answer questions about your connection.
 
-<img width="1763" height="1140" alt="image" src="https://github.com/user-attachments/assets/36d9fbf5-9fbd-4bce-aec9-dc3674f45fc9" />
+<img src="docs/screenshot-glass.png" width="1791" alt="TracePlotter tracing a route in demo mode, with the hop table above the latency graph">
 
 
 ## Download
