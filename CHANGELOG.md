@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.14
 
 - Fixed unselected tabs and Settings being double-dimmed in both Dark and Glass themes, and
   matched the protocol selector fill to the other toolbar inputs.
