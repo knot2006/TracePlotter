@@ -241,11 +241,21 @@ struct DraggedColumn {
     label: String,
     grab_offset: f32,
 }
+enum UpdateCheck {
+    Startup,
+    Manual,
+}
+fn up_to_date_message() -> String {
+    format!(
+        "TracePlotter {} is already the latest version.",
+        env!("CARGO_PKG_VERSION")
+    )
+}
 enum Job {
     Message(Result<Option<String>, String>),
     Imported(Result<Option<Config>, String>),
     Whois(IpAddr, Result<String, String>),
-    Updates(Result<Option<String>, String>),
+    Updates(UpdateCheck, Result<Option<String>, String>),
     Restart(Result<(), String>),
 }
 struct Window {
@@ -378,7 +388,7 @@ impl Window {
             };
         }
         if session.check_updates && !demo() {
-            result.update_check(&cc.egui_ctx);
+            result.update_check(&cc.egui_ctx, UpdateCheck::Startup);
         }
         if demo() && std::env::args().any(|arg| arg == "--demo-update") {
             result.update = Some(env!("CARGO_PKG_VERSION").into());
@@ -515,22 +525,28 @@ impl Window {
             ctx.request_repaint();
         });
     }
-    fn update_check(&mut self, ctx: &egui::Context) {
-        self.job(ctx, || {
-            Job::Updates(check_update().map(|update| update.map(|u| u.version)))
+    fn update_check(&mut self, ctx: &egui::Context, kind: UpdateCheck) {
+        self.job(ctx, move || {
+            Job::Updates(kind, check_update().map(|update| update.map(|u| u.version)))
         });
     }
     fn install_update(&mut self, ctx: &egui::Context) {
         self.runtime.command(Command::Save);
         self.save_window(ctx);
-        self.job(ctx, || {
-            Job::Restart(prepare_update().and_then(|()| {
-                std::process::Command::new(std::env::current_exe().map_err(|e| e.to_string())?)
-                    .args(restart_args())
-                    .spawn()
-                    .map(|_| ())
+        self.job(ctx, || match prepare_update() {
+            Ok(UpdateInstall::Installed) => Job::Restart(
+                std::env::current_exe()
                     .map_err(|e| e.to_string())
-            }))
+                    .and_then(|exe| {
+                        std::process::Command::new(exe)
+                            .args(restart_args())
+                            .spawn()
+                            .map(|_| ())
+                            .map_err(|e| e.to_string())
+                    }),
+            ),
+            Ok(UpdateInstall::UpToDate) => Job::Message(Ok(Some(up_to_date_message()))),
+            Err(e) => Job::Restart(Err(e)),
         });
     }
     fn import(&mut self, ctx: &egui::Context, session: &Session) {
@@ -674,7 +690,13 @@ impl Window {
                     Err(e) => self.error = Some(e),
                 },
                 Job::Message(result) => match result {
-                    Ok(message) => self.message = message,
+                    Ok(message) => {
+                        if message.is_some() {
+                            self.error = None;
+                            self.runtime.command(Command::ClearError);
+                        }
+                        self.message = message;
+                    }
                     Err(e) => self.error = Some(e),
                 },
                 Job::Imported(result) => match result {
@@ -692,8 +714,23 @@ impl Window {
                         result.unwrap_or_else(|e| format!("WHOIS failed: {e}")),
                     ))
                 }
-                Job::Updates(result) => match result {
-                    Ok(version) => self.update = version,
+                Job::Updates(kind, result) => match result {
+                    Ok(Some(version)) => {
+                        self.update = Some(version);
+                        if matches!(kind, UpdateCheck::Manual) {
+                            self.error = None;
+                            self.runtime.command(Command::ClearError);
+                            self.message = None;
+                        }
+                    }
+                    Ok(None) => {
+                        self.update = None;
+                        if matches!(kind, UpdateCheck::Manual) {
+                            self.error = None;
+                            self.runtime.command(Command::ClearError);
+                            self.message = Some(up_to_date_message());
+                        }
+                    }
                     Err(e) => self.error = Some(e),
                 },
             }
@@ -1043,7 +1080,7 @@ impl Window {
                             .add_enabled(!self.busy, egui::Button::new("Check for updates"))
                             .clicked()
                         {
-                            self.update_check(ui.ctx());
+                            self.update_check(ui.ctx(), UpdateCheck::Manual);
                             ui.close();
                         }
                         if cfg!(windows)
@@ -1074,10 +1111,14 @@ impl Window {
                     if self.busy {
                         ui.spinner();
                         ui.weak("Working…");
+                    } else if snapshot.history_loading {
+                        ui.spinner();
+                        ui.weak("Reading history…");
                     }
                     if demo() {
                         ui.colored_label(palette(ui.ctx()).warn, "DEMO");
                     }
+                    self.status_notice(ui, snapshot);
                     window_controls(ui);
                 })
             });
@@ -1131,6 +1172,62 @@ impl Window {
                     }
                 });
             });
+    }
+    fn status_notice(&mut self, ui: &mut egui::Ui, snapshot: &Snapshot) {
+        let p = *palette(ui.ctx());
+        let (fill, stroke, color, is_error, text) =
+            if let Some(error) = self.error.as_deref().or(snapshot.error.as_deref()) {
+                (
+                    p.bad.gamma_multiply(0.12),
+                    egui::Stroke::new(1.0, p.bad.gamma_multiply(0.6)),
+                    p.bad,
+                    true,
+                    error,
+                )
+            } else if let Some(message) = self.message.as_deref() {
+                (
+                    p.raised,
+                    egui::Stroke::new(1.0, p.edge),
+                    p.text,
+                    false,
+                    message,
+                )
+            } else {
+                return;
+            };
+        ui.add_space(6.0);
+        // Reserve room for Dismiss and window_controls (98 px) so long notices truncate.
+        let max_text = (ui.available_width() - 180.0).max(0.0);
+        let mut dismissed = false;
+        egui::Frame::new()
+            .fill(fill)
+            .stroke(stroke)
+            .corner_radius(6)
+            .inner_margin(egui::Margin::symmetric(8, 2))
+            .show(ui, |ui| {
+                let spacing = ui.spacing_mut();
+                spacing.item_spacing.x = 6.0;
+                spacing.interact_size.y = 24.0;
+                spacing.button_padding = egui::vec2(6.0, 2.0);
+                ui.horizontal(|ui| {
+                    ui.scope(|ui| {
+                        ui.set_max_width(max_text);
+                        ui.add(
+                            egui::Label::new(RichText::new(text).small().color(color)).truncate(),
+                        )
+                        .on_hover_text(text);
+                    });
+                    dismissed = small_button(ui, "Dismiss").clicked();
+                });
+            });
+        if dismissed {
+            if is_error {
+                self.error = None;
+                self.runtime.command(Command::ClearError);
+            } else {
+                self.message = None;
+            }
+        }
     }
     fn table(
         &mut self,
@@ -2105,32 +2202,6 @@ impl eframe::App for Window {
                 changed |= self.tabs(ui, &snapshot, &mut session);
                 changed |= self.toolbar(ui, &snapshot, &mut session);
             });
-        if self.error.is_some()
-            || snapshot.error.is_some()
-            || self.message.is_some()
-            || snapshot.history_loading
-        {
-            egui::Panel::bottom("status").show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    if let Some(error) = self.error.as_ref().or(snapshot.error.as_ref()) {
-                        ui.colored_label(palette(ui.ctx()).bad, error);
-                        if ui.button("Dismiss").clicked() {
-                            self.error = None;
-                            self.runtime.command(Command::ClearError);
-                        }
-                    } else if let Some(message) = &self.message {
-                        ui.label(message);
-                        if small_button(ui, "Dismiss").clicked() {
-                            self.message = None;
-                        }
-                    }
-                    if snapshot.history_loading {
-                        ui.spinner();
-                        ui.label("Reading history…");
-                    }
-                });
-            });
-        }
         // Glass paints its own gradient; Dark uses a neutral frost without a second tint.
         let backdrop = if theme::current(ui.ctx()).is_glass() {
             Color32::TRANSPARENT

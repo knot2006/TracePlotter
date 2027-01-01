@@ -991,6 +991,11 @@ struct UpdateInfo {
     notes: String,
 }
 
+enum UpdateInstall {
+    Installed,
+    UpToDate,
+}
+
 struct Release {
     version: String,
     notes: String,
@@ -1122,14 +1127,16 @@ fn check_update() -> Result<Option<UpdateInfo>, String> {
 /// next to it as `.exe.new`; then the running one is renamed to `.exe.old` (removed at the
 /// next start) and the new one renamed into place. Only those two renames happen without
 /// an exe at its usual path, and the first is undone if the second fails.
-fn prepare_update() -> Result<(), String> {
+fn prepare_update() -> Result<UpdateInstall, String> {
     // Releases carry one exe, for Windows. Elsewhere the package manager or the user updates.
     if !cfg!(windows) {
         return Err("updates are installed from the release page outside Windows".into());
     }
-    let release = latest_release()?.ok_or("no update is published")?;
+    let Some(release) = latest_release()? else {
+        return Ok(UpdateInstall::UpToDate);
+    };
     if !is_newer(&release.version, env!("CARGO_PKG_VERSION")) {
-        return Err("this is already the latest version".into());
+        return Ok(UpdateInstall::UpToDate);
     }
     let download = |e: ureq::Error| format!("could not download the update: {e}");
     let signature = http_get(&release.signature_url)
@@ -1165,7 +1172,7 @@ fn prepare_update() -> Result<(), String> {
         let _ = fs::remove_file(&new);
         return Err(format!("could not replace the exe: {e}"));
     }
-    Ok(())
+    Ok(UpdateInstall::Installed)
 }
 
 /// Adds the inbound Windows Firewall rules that let ICMP replies reach raw sockets:

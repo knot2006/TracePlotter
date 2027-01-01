@@ -1592,3 +1592,61 @@ fn spark_bounds_centers_flat_hops_and_clamps_sub_ms_floor() {
     assert_eq!(sub_lo, 0.0);
     assert!(sub_hi >= 1.0);
 }
+
+#[test]
+fn update_check_shows_up_to_date_message_only_when_manual() {
+    let (mut h, _commands) = harness("demo-one", [1100.0, 720.0]);
+    h.state_mut()
+        .send
+        .send(super::Job::Updates(super::UpdateCheck::Startup, Ok(None)))
+        .unwrap();
+    h.run();
+    assert!(h.state().message.is_none());
+    assert!(h.state().error.is_none());
+
+    let msg = super::up_to_date_message();
+    h.state_mut()
+        .send
+        .send(super::Job::Updates(super::UpdateCheck::Manual, Ok(None)))
+        .unwrap();
+    h.run();
+    assert!(h.state().error.is_none());
+    assert_eq!(h.state().message.as_deref(), Some(msg.as_str()));
+    let help = h.get_by_label("Help").rect();
+    let notice = h.get_by_label(&msg).rect();
+    assert!(notice.left() >= help.right());
+    assert!((notice.center().y - help.center().y).abs() < 12.0);
+    assert!(h.get_by_label("Close window").rect().right() <= 1100.0);
+
+    h.get_by_label("Dismiss").click();
+    h.run();
+    assert!(h.state().message.is_none());
+
+    h.state_mut()
+        .send
+        .send(super::Job::Updates(super::UpdateCheck::Manual, Ok(None)))
+        .unwrap();
+    h.state_mut()
+        .send
+        .send(super::Job::Updates(
+            super::UpdateCheck::Manual,
+            Ok(Some("9.9.9".into())),
+        ))
+        .unwrap();
+    h.run();
+    assert_eq!(h.state().update.as_deref(), Some("9.9.9"));
+    assert!(h.state().message.is_none());
+
+    let (mut narrow, commands) = harness("demo-one", [640.0, 420.0]);
+    narrow.state_mut().error = Some("x".repeat(140));
+    narrow.run();
+    assert!(narrow.get_by_label("Close window").rect().right() <= 640.0);
+    narrow.get_by_label("Dismiss").click();
+    narrow.run();
+    assert!(narrow.state().error.is_none());
+    assert!(
+        commands
+            .try_iter()
+            .any(|c| matches!(c, Command::ClearError))
+    );
+}

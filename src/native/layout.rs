@@ -1820,7 +1820,7 @@ impl Window {
                                 .add_enabled(!self.busy, egui::Button::new("Check for updates…"))
                                 .clicked()
                             {
-                                self.update_check(ui.ctx());
+                                self.update_check(ui.ctx(), UpdateCheck::Manual);
                             }
                             false
                         },
