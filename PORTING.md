@@ -18,8 +18,9 @@ session. Close the previous version before starting the new one.
 
 Session IDs stay the same, so trace history and events continue using their existing
 JSONL files. `background.json` and `window.json` also keep their formats. Once a native
-session exists, browser data is not imported again. A corrupt native session is reported;
-it is not replaced by an older browser session.
+session exists, browser data is not imported again, and the old `webview` folder is
+removed on a best-effort basis after `native-state.json` is loaded or saved. Failed
+imports and corrupt native sessions are reported and leave `webview` untouched.
 
 ## Development
 

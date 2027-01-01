@@ -11,6 +11,15 @@ pub(super) fn load(dir: &Path) -> Result<Option<Session>, String> {
         ))
 }
 
+/// Deletes the legacy browser profile once native state has loaded or migrated.
+/// Best-effort: a missing folder or locked file does not block startup.
+pub(super) fn remove(dir: &Path) {
+    let browser = dir.join("webview");
+    if fs::symlink_metadata(&browser).is_ok_and(|meta| meta.is_dir()) {
+        let _ = fs::remove_dir_all(&browser);
+    }
+}
+
 fn read_browser(browser: &Path) -> Result<Option<Value>, String> {
     // Production origins take precedence over a development server's separate profile.
     for name in [

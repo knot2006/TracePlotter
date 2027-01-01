@@ -209,18 +209,20 @@ impl Session {
     }
     fn load_in(dir: &Path) -> Result<Self, String> {
         let path = dir.join("native-state.json");
-        match fs::read_to_string(&path) {
-            Ok(text) => Self::decode(&text),
+        let state = match fs::read_to_string(&path) {
+            Ok(text) => Self::decode(&text)?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 if let Some(state) = migration::load(dir)? {
                     state.save_in(dir)?;
-                    Ok(state)
+                    state
                 } else {
-                    Ok(Self::default())
+                    Self::default()
                 }
             }
-            Err(e) => Err(format!("cannot read {}: {e}", path.display())),
-        }
+            Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
+        };
+        migration::remove(dir);
+        Ok(state)
     }
     pub fn decode(text: &str) -> Result<Self, String> {
         let mut state: Self =
@@ -699,26 +701,38 @@ mod tests {
         fs::create_dir_all(&history).unwrap();
         fs::write(history.join("1.jsonl"), "kept history").unwrap();
 
+        let imported = migration::load(dir.path()).unwrap().unwrap();
+        assert_eq!(imported.targets[0].session_id, "original-id");
+        assert!(imported.targets[0].paused);
+        assert_eq!(fs::read(&path).unwrap(), before);
+        assert_eq!(fs::read(&wal).unwrap(), before_wal);
+        drop(database);
+
         let state = Session::load_in(dir.path()).unwrap();
         assert_eq!(state.targets[0].session_id, "original-id");
         assert!(state.targets[0].paused);
         assert!(dir.path().join("native-state.json").exists());
-        assert_eq!(fs::read(&path).unwrap(), before);
-        assert_eq!(fs::read(wal).unwrap(), before_wal);
+        assert!(!dir.path().join("webview").exists());
         assert_eq!(
             fs::read_to_string(history.join("1.jsonl")).unwrap(),
             "kept history"
         );
 
-        database
-            .execute("UPDATE ItemTable SET value = ?1", [b"invalid".as_slice()])
-            .unwrap();
+        let dummy_storage = dir.path().join("webview/localstorage");
+        fs::create_dir_all(&dummy_storage).unwrap();
+        fs::write(dummy_storage.join("marker"), "leftover").unwrap();
         assert_eq!(
             Session::load_in(dir.path()).unwrap().targets[0].session_id,
             "original-id"
         );
+        assert!(!dir.path().join("webview").exists());
+
         fs::write(dir.path().join("native-state.json"), "broken").unwrap();
+        let webview = dir.path().join("webview");
+        fs::create_dir_all(&webview).unwrap();
+        fs::write(webview.join("marker"), "kept").unwrap();
         assert!(Session::load_in(dir.path()).is_err());
+        assert!(webview.exists());
     }
 
     #[test]
@@ -731,6 +745,20 @@ mod tests {
         database.execute_batch("CREATE TABLE ItemTable (key TEXT UNIQUE, value BLOB NOT NULL); INSERT INTO ItemTable VALUES ('traceplotter.session', 'broken');").unwrap();
         assert!(Session::load_in(dir.path()).is_err());
         assert!(!dir.path().join("native-state.json").exists());
+        assert!(dir.path().join("webview").exists());
+    }
+
+    #[test]
+    fn existing_native_session_removes_leftover_webview_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        Session::default().save_in(dir.path()).unwrap();
+        let profile = dir.path().join("webview/EBWebView/Default");
+        fs::create_dir_all(&profile).unwrap();
+        fs::write(profile.join("Preferences"), "{}").unwrap();
+
+        Session::load_in(dir.path()).unwrap();
+        assert!(dir.path().join("native-state.json").exists());
+        assert!(!dir.path().join("webview").exists());
     }
 
     #[test]
