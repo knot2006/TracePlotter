@@ -29,23 +29,43 @@ use theme::{Theme, apply_theme, palette};
 pub(super) fn run() {
     startup::mark("process entry");
     wait_for_predecessor();
-    let _instance = match instance::Instance::acquire() {
+    let instance = match instance::Instance::acquire() {
         Ok(Some(instance)) => instance,
         Ok(None) => {
+            const SHOW: &str = "Show TracePlotter";
+            const START_ANYWAY: &str = "Start anyway";
             let choice = rfd::MessageDialog::new()
                 .set_title("TracePlotter is already running")
-                .set_description("TracePlotter is already running. It may be minimized or hidden in the system tray. Restore it from the taskbar or click its tray icon to open it.\n\nStart anyway opens another window with separate sessions and history.")
+                .set_description("TracePlotter is already running. It may be minimized or hidden in the system tray.\n\nStart anyway opens another window with separate sessions and history.")
                 .set_level(rfd::MessageLevel::Warning)
-                .set_buttons(rfd::MessageButtons::OkCancelCustom("Start anyway".into(), "Cancel".into()))
+                .set_buttons(rfd::MessageButtons::YesNoCancelCustom(
+                    SHOW.into(),
+                    START_ANYWAY.into(),
+                    "Cancel".into(),
+                ))
                 .show();
-            if choice == rfd::MessageDialogResult::Custom("Start anyway".into())
-                && let Err(error) = start_additional_instance()
-            {
-                rfd::MessageDialog::new()
-                    .set_title("TracePlotter could not start")
-                    .set_description(error)
-                    .set_level(rfd::MessageLevel::Error)
-                    .show();
+            match choice {
+                rfd::MessageDialogResult::Custom(label) if label == SHOW => {
+                    if let Err(error) = instance::Instance::show_existing() {
+                        rfd::MessageDialog::new()
+                            .set_title("Could not show TracePlotter")
+                            .set_description(format!(
+                                "Could not bring up the running TracePlotter window ({error}). Restore it from the taskbar or click its tray icon."
+                            ))
+                            .set_level(rfd::MessageLevel::Error)
+                            .show();
+                    }
+                }
+                rfd::MessageDialogResult::Custom(label) if label == START_ANYWAY => {
+                    if let Err(error) = start_additional_instance() {
+                        rfd::MessageDialog::new()
+                            .set_title("TracePlotter could not start")
+                            .set_description(error)
+                            .set_level(rfd::MessageLevel::Error)
+                            .show();
+                    }
+                }
+                _ => {}
             }
             return;
         }
@@ -120,7 +140,7 @@ pub(super) fn run() {
         },
         Box::new(move |cc| {
             Ok(Box::new(
-                Window::new(cc, font_receive, session_receive, window_state)
+                Window::new(cc, instance, font_receive, session_receive, window_state)
                     .map_err(std::io::Error::other)?,
             ))
         }),
@@ -321,6 +341,8 @@ struct Window {
     selected_event: Option<Value>,
     /// The support report dialog, open with whether to redact names and addresses.
     report_dialog: Option<bool>,
+    /// Holds the single-instance lock and show watcher until the window closes.
+    _instance: Option<instance::Instance>,
     /// The tray icon, when the desktop has a tray.
     tray: Option<tray::Tray>,
     background: tray::Options,
@@ -333,6 +355,7 @@ struct Window {
 impl Window {
     fn new(
         cc: &eframe::CreationContext<'_>,
+        mut instance: instance::Instance,
         font_receive: mpsc::Receiver<egui::FontDefinitions>,
         session_receive: mpsc::Receiver<StartupSession>,
         window_state: Option<WindowState>,
@@ -357,6 +380,10 @@ impl Window {
         );
         let runtime = Runtime::start(session.clone(), cc.egui_ctx.clone());
         let mut result = Self::with_runtime(runtime);
+        let show_ctx = cc.egui_ctx.clone();
+        let show_visibility = result.runtime.visibility.clone();
+        instance.listen_for_show(move || tray::show(&show_ctx, &show_visibility));
+        result._instance = Some(instance);
         result.pending_fonts = Some(font_receive);
         result.poll_fonts(&cc.egui_ctx);
         result.blur = blur::request(cc);
@@ -473,6 +500,7 @@ impl Window {
             erasing: None,
             selected_event: None,
             report_dialog: None,
+            _instance: None,
             tray: None,
             background: tray::Options::default(),
             startup: false,
