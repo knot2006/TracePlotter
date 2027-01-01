@@ -338,9 +338,14 @@ impl Window {
         window_state: Option<WindowState>,
     ) -> Result<Self, String> {
         startup::mark("GPU and window created");
-        let (session, background) = session_receive
+        let (mut session, background) = session_receive
             .recv()
             .map_err(|_| "The settings loader closed before returning a session".to_string())??;
+        if demo() && session.targets.is_empty() {
+            let config = Config::new("example.com".into(), &session.settings);
+            session.active = config.session_id.clone();
+            session.targets.push(config);
+        }
         apply_theme(&cc.egui_ctx, session.theme);
         theme::set_transparency(
             &cc.egui_ctx,
@@ -2231,12 +2236,11 @@ impl eframe::App for Window {
                     if session.trace_layout != model::TraceLayout::Stacked {
                         changed |= self.table(ui, trace, &mut session, &snapshot);
                     }
+                } else if snapshot.traces.is_empty() {
+                    ui.add_space(16.0);
+                    ui.label("Type a host above and press Enter or Start. Each target opens in its own tab.");
                 } else {
                     changed |= self.summary(ui, &snapshot, &mut session);
-                    if snapshot.traces.is_empty() {
-                        ui.add_space(16.0);
-                        ui.label("Type a host above and press Enter or Start. Each target opens in its own tab.");
-                    }
                 }
                 let has_graph_selection = if active.is_some() {
                     !self.selected.is_empty() || session.trace_layout != model::TraceLayout::Table
@@ -2641,19 +2645,25 @@ fn window_edges(ctx: &egui::Context) {
 }
 fn protocol(ui: &mut egui::Ui, value: &mut String) -> bool {
     let mut changed = false;
-    egui::ComboBox::from_id_salt(ui.next_auto_id())
-        .selected_text(protocol_label(value))
-        .show_ui(ui, |ui| {
-            for p in ["winicmp", "icmp", "udp", "tcp"] {
-                if p != "winicmp" || cfg!(any(windows, target_os = "linux")) {
-                    changed |= ui
-                        .selectable_value(value, p.into(), protocol_label(p))
-                        .changed();
+    ui.scope(|ui| {
+        let fill = ui.visuals().extreme_bg_color;
+        let inactive = &mut ui.visuals_mut().widgets.inactive;
+        inactive.bg_fill = fill;
+        inactive.weak_bg_fill = fill;
+        egui::ComboBox::from_id_salt(ui.next_auto_id())
+            .selected_text(protocol_label(value))
+            .show_ui(ui, |ui| {
+                for p in ["winicmp", "icmp", "udp", "tcp"] {
+                    if p != "winicmp" || cfg!(any(windows, target_os = "linux")) {
+                        changed |= ui
+                            .selectable_value(value, p.into(), protocol_label(p))
+                            .changed();
+                    }
                 }
-            }
-        })
-        .response
-        .on_hover_text("Packet type");
+            })
+            .response
+            .on_hover_text("Packet type");
+    });
     changed
 }
 fn protocol_label(p: &str) -> &str {

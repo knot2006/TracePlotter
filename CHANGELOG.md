@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- Fixed unselected tabs and Settings being double-dimmed in both Dark and Glass themes, and
+  matched the protocol selector fill to the other toolbar inputs.
+- Disabled the Start button while the host field is empty, hid summary table headers when no
+  targets are open (adding a hairline below the header once populated), and seeded `example.com`
+  on fresh `--demo` launches.
+- Moved up-to-date and status notices into the top menu bar beside Help.
+- Removed the leftover legacy webview folder after session load or migration.
+
 ## 0.2.13
 
 - Fixed the hop table Latency column background to follow the transparency setting.

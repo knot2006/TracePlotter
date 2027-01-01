@@ -1650,3 +1650,33 @@ fn update_check_shows_up_to_date_message_only_when_manual() {
             .any(|c| matches!(c, Command::ClearError))
     );
 }
+
+#[test]
+fn empty_summary_hides_headers_and_disables_start_until_host_entered() {
+    let mut snapshot = fixture("summary");
+    snapshot.traces.clear();
+    snapshot.session.targets.clear();
+    snapshot.session.compare.clear();
+    let (runtime, commands) = Runtime::fixture(snapshot);
+    let mut h = Harness::builder()
+        .with_size([1100.0, 720.0])
+        .build_eframe(|cc| {
+            apply_theme(&cc.egui_ctx, Theme::Dark);
+            theme::set_transparency(&cc.egui_ctx, 0.15);
+            let mut window = Window::with_runtime(runtime);
+            window.placed = true;
+            window.window_state = None;
+            window
+        });
+    h.run();
+    assert!(
+        h.query_by_label(
+            "Type a host above and press Enter or Start. Each target opens in its own tab."
+        )
+        .is_some()
+    );
+    assert!(h.query_by_label("Compare").is_none());
+    h.get_by_label("Start trace").click();
+    h.run();
+    assert!(!commands.try_iter().any(|c| matches!(c, Command::Open(_))));
+}

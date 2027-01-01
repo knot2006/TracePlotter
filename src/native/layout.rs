@@ -96,9 +96,6 @@ impl Window {
                                             bottom: 0,
                                         })
                                         .show(ui, |ui| {
-                                            if !selected && !hovered && !dragging {
-                                                ui.set_opacity(0.65);
-                                            }
                                             ui.horizontal(|ui| {
                                                 ui.spacing_mut().item_spacing.x = 6.0;
                                                 // The dot's slot is as tall as the tab, so that
@@ -124,7 +121,7 @@ impl Window {
                                                 .color(if selected || hovered || dragging {
                                                     palette(ui.ctx()).text
                                                 } else {
-                                                    palette(ui.ctx()).text.gamma_multiply(0.5)
+                                                    palette(ui.ctx()).soft
                                                 });
                                                 for part in [
                                                     host,
@@ -423,18 +420,23 @@ impl Window {
                 && t.config.port == self.toolbar_port
         });
         let running = current.is_some_and(|t| !t.paused);
-        let start = icon_button(
-            ui,
-            if running { "⏸" } else { "▶" },
-            if running {
-                "Pause"
-            } else if current.is_some() {
-                "Resume"
-            } else {
-                "Start trace"
-            },
-            34.0,
-        );
+        let can_start = current.is_some() || !self.host.trim().is_empty();
+        let start = ui
+            .add_enabled_ui(can_start, |ui| {
+                icon_button(
+                    ui,
+                    if running { "⏸" } else { "▶" },
+                    if running {
+                        "Pause"
+                    } else if current.is_some() {
+                        "Resume"
+                    } else {
+                        "Start trace"
+                    },
+                    34.0,
+                )
+            })
+            .inner;
         if start.clicked() || (input.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
         {
             if let Some(trace) = current {
@@ -551,6 +553,13 @@ impl Window {
                             ui.strong(label);
                         }
                         ui.end_row();
+                        let header_bottom = ui.cursor().min.y - 5.0;
+                        let line_rect = ui.max_rect();
+                        ui.painter().hline(
+                            line_rect.left()..=line_rect.right().max(ui.min_rect().right()),
+                            header_bottom,
+                            egui::Stroke::new(1.0, palette(ui.ctx()).line),
+                        );
                         for trace in &snapshot.traces {
                             let id = &trace.config.session_id;
                             let mut checked = session.compare.contains(id);
@@ -2317,13 +2326,10 @@ fn fixed_tab(ui: &mut egui::Ui, label: &str, selected: bool, gear: bool) -> egui
     let text = RichText::new(format!("     {label}")).color(if selected || hovered {
         palette(ui.ctx()).text
     } else {
-        palette(ui.ctx()).text.gamma_multiply(0.5)
+        palette(ui.ctx()).soft
     });
     let response = ui
         .scope(|ui| {
-            if !selected && !hovered {
-                ui.set_opacity(0.65);
-            }
             let response = ui.add_sized(
                 [
                     if gear { 104.0 } else { 120.0 },
