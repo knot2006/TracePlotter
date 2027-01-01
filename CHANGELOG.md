@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.13
+
+- Fixed the hop table Latency column background to follow the transparency setting.
+- Updated dependencies including `rusqlite` 0.44 (SQLite 3.55), `tray-icon` 0.29, `pdf-writer` 0.16,
+  and `egui` 0.38.1.
+
 ## 0.2.12
 
 - Hop table column headers can now be reordered by dragging, new columns like Trend are placed
