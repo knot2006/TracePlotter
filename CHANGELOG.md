@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.15
+
+- Added a Show TracePlotter button to the already-running dialog to restore and focus the
+  existing window from the taskbar or system tray.
+
 ## 0.2.14
 
 - Fixed unselected tabs and Settings being double-dimmed in both Dark and Glass themes, and
