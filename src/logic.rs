@@ -166,9 +166,9 @@ pub(super) fn thin(
             end += 1;
         }
         out.xs.push(x);
-        out.ys.push((count > 0).then(|| sum / count as f64));
+        out.ys.push((count > 0).then_some(sum / count as f64));
         out.js
-            .push((jitter_count > 0).then(|| jitter_sum / jitter_count as f64));
+            .push((jitter_count > 0).then_some(jitter_sum / jitter_count as f64));
         out.ls.push(data.ls[start]);
         out.lo.push(min);
         out.hi.push(max);
@@ -204,7 +204,7 @@ fn blend(out: &mut GraphData, counts: &[usize], breaks: &HashSet<u64>, radius: u
                     }
                 }
             }
-            *y = (weight > 0).then(|| sum / weight as f64);
+            *y = (weight > 0).then_some(sum / weight as f64);
         }
     }
 }
